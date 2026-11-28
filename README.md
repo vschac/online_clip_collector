@@ -54,7 +54,7 @@ td/              OSC In DAT callback for TouchDesigner
 config.json      created on first run (library root, port, OSC target, tool paths, bookmarklet token)
 ```
 
-The library lives at `~/Desktop/TD/clips` by default. You can change `libraryRoot` in `config.json`. Caches for thumbnails, preview proxies and the source-URL index are kept in `<library>/.clipdash/`.
+The library lives at `~/Desktop/TD/clips` by default. You can change it, and the folders the Inbox watches, in Settings (**,**). Changes apply without a restart, and each library keeps its own hotkeys and auto-convert folders. Caches for thumbnails, preview proxies and the source-URL index are kept in `<library>/.clipdash/`.
 
 ## Security
 

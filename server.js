@@ -56,13 +56,9 @@ cfg.pinned = Array.from({ length: 9 }, (_, i) => typeof cfg.pinned[i] === 'strin
 function saveConfig() { fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + '\n'); }
 saveConfig();
 
-const LIB = path.resolve(APP_DIR, expandHome(cfg.libraryRoot));
-const META_DIR = path.join(LIB, '.clipdash');
-const THUMB_DIR = path.join(META_DIR, 'thumbs');
-const PROXY_DIR = path.join(META_DIR, 'proxies');
-const TMP_DIR = path.join(META_DIR, 'tmp');
-for (const d of [LIB, THUMB_DIR, PROXY_DIR, TMP_DIR]) fs.mkdirSync(d, { recursive: true });
-const WATCH_DIRS = cfg.watchDirs.map(d => path.resolve(expandHome(d)));
+// Library and inbox paths can change at runtime from Settings (see openLibrary / watchInbox).
+let LIB, META_DIR, THUMB_DIR, PROXY_DIR, TMP_DIR, META_FILE, INDEX_FILE;
+let WATCH_DIRS = cfg.watchDirs.map(d => path.resolve(expandHome(d)));
 const INBOX_RE = new RegExp(cfg.watchPattern, 'i');
 
 // ───────────────────────────── helpers ─────────────────────────────
@@ -215,10 +211,7 @@ function presetList() {
 
 // ───────────────────────────── metadata (ffprobe) ─────────────────────────────
 
-const META_FILE = path.join(META_DIR, 'meta.json');
-const INDEX_FILE = path.join(META_DIR, 'index.json');
-let metaCache = {}; try { metaCache = JSON.parse(fs.readFileSync(META_FILE, 'utf8')); } catch {}
-let sourceIndex = {}; try { sourceIndex = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8')); } catch {}
+let metaCache = {}, sourceIndex = {};
 const saveMeta = debounce(() => fsp.writeFile(META_FILE, JSON.stringify(metaCache)).catch(() => {}), 1000);
 const saveIndex = debounce(() => fsp.writeFile(INDEX_FILE, JSON.stringify(sourceIndex, null, 1)).catch(() => {}), 300);
 
@@ -739,19 +732,89 @@ async function listInbox() {
 }
 
 const emitInbox = debounce(async () => broadcast({ type: 'inbox', items: await listInbox() }), 700);
-for (const dir of WATCH_DIRS) {
-  try { fs.watch(dir, (_e, name) => { if (name && INBOX_RE.test(name)) emitInbox(); }); }
-  catch (e) { console.warn(`can't watch ${dir}: ${e.message}`); }
+let inboxWatchers = [];
+function watchInbox() {
+  inboxWatchers.forEach(w => w.close());
+  inboxWatchers = [];
+  for (const dir of WATCH_DIRS) {
+    try { inboxWatchers.push(fs.watch(dir, (_e, name) => { if (name && INBOX_RE.test(name)) emitInbox(); })); }
+    catch (e) { console.warn(`can't watch ${dir}: ${e.message}`); }
+  }
 }
 
 const changedDirs = new Set();
 const emitFs = debounce(() => { broadcast({ type: 'fs', dirs: [...changedDirs] }); changedDirs.clear(); }, 300);
-fs.watch(LIB, { recursive: true }, (_e, name) => {
-  if (!name || name.startsWith('.clipdash') || HIDDEN_RE.test(path.basename(name))) return;
-  const d = path.dirname(name);
-  changedDirs.add(d === '.' ? '' : d.split(path.sep).join('/'));
-  emitFs();
-});
+let libWatcher = null;
+function openLibrary() {
+  // Flush the outgoing library's caches before switching.
+  if (INDEX_FILE) { try { fs.writeFileSync(INDEX_FILE, JSON.stringify(sourceIndex, null, 1)); fs.writeFileSync(META_FILE, JSON.stringify(metaCache)); } catch {} }
+  LIB = path.resolve(APP_DIR, expandHome(cfg.libraryRoot));
+  META_DIR = path.join(LIB, '.clipdash');
+  THUMB_DIR = path.join(META_DIR, 'thumbs');
+  PROXY_DIR = path.join(META_DIR, 'proxies');
+  TMP_DIR = path.join(META_DIR, 'tmp');
+  for (const d of [LIB, THUMB_DIR, PROXY_DIR, TMP_DIR]) fs.mkdirSync(d, { recursive: true });
+  META_FILE = path.join(META_DIR, 'meta.json');
+  INDEX_FILE = path.join(META_DIR, 'index.json');
+  metaCache = {}; try { metaCache = JSON.parse(fs.readFileSync(META_FILE, 'utf8')); } catch {}
+  sourceIndex = {}; try { sourceIndex = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8')); } catch {}
+  if (libWatcher) libWatcher.close();
+  libWatcher = fs.watch(LIB, { recursive: true }, (_e, name) => {
+    if (!name || name.startsWith('.clipdash') || HIDDEN_RE.test(path.basename(name))) return;
+    const d = path.dirname(name);
+    changedDirs.add(d === '.' ? '' : d.split(path.sep).join('/'));
+    emitFs();
+  });
+}
+openLibrary();
+watchInbox();
+
+// ── changing paths from Settings ──
+const tildify = abs => abs === os.homedir() || abs.startsWith(os.homedir() + path.sep) ? '~' + abs.slice(os.homedir().length) : abs;
+function resolveUserDir(p) {
+  const s = String(p || '').trim();
+  if (!s) throw bad('enter a folder path');
+  const abs = path.resolve(expandHome(s));
+  if (!path.isAbsolute(expandHome(s))) throw bad(`use a full path, like ~/Desktop/clips (got "${s}")`);
+  return abs;
+}
+const isDir = async p => { try { return (await fsp.stat(p)).isDirectory(); } catch { return false; } };
+// Hotkeys, auto-convert and last folder are relative paths, so each library keeps its own.
+const PER_LIBRARY = ['pinned', 'keysSeen', 'autoConvert', 'lastFolder'];
+const libDefaults = () => ({ pinned: Array(9).fill(null), keysSeen: null, autoConvert: {}, lastFolder: '' });
+
+async function setLibrary(input) {
+  const abs = resolveUserDir(input);
+  if (abs === LIB) return false;
+  if (abs === path.parse(abs).root || abs === os.homedir()) throw bad('pick a dedicated folder for the library, not the disk root or your home folder');
+  if ([...jobs.values()].some(j => ['queued', 'running'].includes(j.status))) throw bad('wait for running jobs to finish before switching libraries');
+  if (WATCH_DIRS.some(d => within(abs, d))) throw bad("an inbox folder can't be inside the library");
+  if (!(await isDir(path.dirname(abs)))) throw bad(`${path.dirname(abs)} doesn't exist`);
+  if (await exists(abs) && !(await isDir(abs))) throw bad(`${abs} is a file, not a folder`);
+  cfg.libraries = cfg.libraries || {};
+  cfg.libraries[LIB] = Object.fromEntries(PER_LIBRARY.map(k => [k, cfg[k]]));
+  Object.assign(cfg, libDefaults(), cfg.libraries[abs]);
+  delete cfg.libraries[abs];
+  cfg.libraryRoot = tildify(abs);
+  openLibrary();
+  saveConfig();
+  return true;
+}
+
+async function setWatchDirs(list) {
+  if (!Array.isArray(list)) throw bad('watchDirs must be a list');
+  const dirs = [...new Set(list.map(String).map(s => s.trim()).filter(Boolean).map(resolveUserDir))].slice(0, 10);
+  for (const d of dirs) {
+    if (!(await isDir(d))) throw bad(`inbox folder ${d} doesn't exist`);
+    if (within(LIB, d)) throw bad(`inbox folder ${d} is inside the library`);
+  }
+  if (dirs.join('\n') === WATCH_DIRS.join('\n')) return false;
+  WATCH_DIRS = dirs;
+  cfg.watchDirs = dirs.map(tildify);
+  watchInbox();
+  saveConfig();
+  return true;
+}
 
 async function moveInto(abs, destRel) {
   const destDir = libPath(destRel);
@@ -819,7 +882,7 @@ function bookmarklet() {
 
 function capsPublic() { return { ytdlp: caps.ytdlp, galleryDl: caps.galleryDl, ffmpeg: caps.ffmpeg, hap: hasEncoder('hap'), sips: caps.sips }; }
 function publicConfig() {
-  return { osc: cfg.osc, cookiesFromBrowser: cfg.cookiesFromBrowser, pinned: cfg.pinned, autoConvert: cfg.autoConvert, lastFolder: cfg.lastFolder, libraryRoot: LIB, watchDirs: WATCH_DIRS };
+  return { osc: cfg.osc, cookiesFromBrowser: cfg.cookiesFromBrowser, pinned: cfg.pinned, autoConvert: cfg.autoConvert, lastFolder: cfg.lastFolder, libraryRoot: LIB, watchDirs: WATCH_DIRS, home: os.homedir() };
 }
 
 async function state() {
@@ -929,12 +992,26 @@ const routes = {
       cfg.pinned = cfg.pinned.map(r => r === rel ? null : r);
       if (key) { if (!(key >= 1 && key <= 9)) throw bad('key must be 1–9'); cfg.pinned[key - 1] = String(rel); }
     }
+    let moved = false;
+    if ('libraryRoot' in b) moved = (await setLibrary(b.libraryRoot)) || moved;
+    if ('watchDirs' in b) moved = (await setWatchDirs(b.watchDirs)) || moved;
+    if (moved) broadcast({ type: 'library' });
     if (typeof b.lastFolder === 'string') { libPath(b.lastFolder); cfg.lastFolder = b.lastFolder; }
     if (b.autoConvert && typeof b.autoConvert === 'object') {
       for (const [k, v] of Object.entries(b.autoConvert)) { if (!v) delete cfg.autoConvert[k]; else if (PRESETS[v]) cfg.autoConvert[k] = v; }
     }
     saveConfig();
     return publicConfig();
+  },
+  // Native macOS folder picker. Paths go in as arguments, never into the script text.
+  'POST /api/pick-folder': async (_q, b) => {
+    let start = os.homedir();
+    try { const s = resolveUserDir(b.start); if (await isDir(s)) start = s; } catch {}
+    const r = await run('osascript', ['-e', 'on run argv', '-e', 'activate',
+      '-e', 'return POSIX path of (choose folder with prompt (item 1 of argv) default location (POSIX file (item 2 of argv)))',
+      '-e', 'end run', String(b.prompt || 'Choose a folder'), start], { timeout: 10 * 60000 });
+    if (!r.ok) return { path: null };
+    return { path: tildify(path.resolve(r.stdout.trim())) };
   },
   'POST /api/osc-test': async () => { cfg.osc.enabled ? sendOsc(LIB + '/test.mov', 'test') : null; return { ok: cfg.osc.enabled }; },
   'POST /api/recheck': async () => { await detectCaps(); return { presets: presetList(), caps: capsPublic() }; },

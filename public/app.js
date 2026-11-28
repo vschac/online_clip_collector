@@ -860,7 +860,9 @@ function openSettings() {
   $('#toolList').innerHTML = tool('yt-dlp', cap.ytdlp, 'brew install yt-dlp') + tool('gallery-dl', cap.galleryDl, 'brew install gallery-dl')
     + tool('ffmpeg', cap.ffmpeg && cap.ffmpeg.replace(/ Copyright.*/, ''), 'brew install ffmpeg') + tool('HAP', cap.hap ? 'encoder available' : '', 'brew install ffmpeg-full')
     + tool('sips', cap.sips ? 'available' : '', 'part of macOS');
-  $('#paths').innerHTML = `Library: <code>${esc(c.libraryRoot)}</code><br>Inbox watches: <code>${esc((c.watchDirs || []).join(', '))}</code><br>Change these in <code>config.json</code> and restart.`;
+  f.libraryRoot.value = tildePath(c.libraryRoot);
+  renderWatchList((c.watchDirs || []).map(tildePath));
+  $('#settingsErr').hidden = true;
   $('#settingsDlg').returnValue = '';
   $('#settingsDlg').showModal();
 }
@@ -870,11 +872,39 @@ function oscFromForm() {
   const f = $('#settingsForm');
   return { enabled: f.oscEnabled.checked, host: f.oscHost.value.trim(), port: +f.oscPort.value, address: f.oscAddress.value.trim() };
 }
+// Show paths under the home folder as ~/… (the server reports absolute paths).
+const tildePath = p => S.config.home && p && (p === S.config.home || p.startsWith(S.config.home + '/')) ? '~' + p.slice(S.config.home.length) : (p || '');
+function renderWatchList(dirs) {
+  $('#watchList').innerHTML = dirs.map(d => `<div class="pathrow"><input type="text" spellcheck="false" value="${esc(d)}" placeholder="~/Desktop"><button type="button" data-pick="watch">Choose…</button><button type="button" class="rm" title="Stop watching this folder">✕</button></div>`).join('');
+}
+const watchInputs = () => $$('#watchList input').map(i => i.value.trim()).filter(Boolean);
+$('#addWatch').onclick = () => { renderWatchList([...watchInputs(), '']); $$('#watchList input').pop().focus(); };
+$('#settingsForm').addEventListener('click', async e => {
+  const rm = e.target.closest('#watchList .rm');
+  if (rm) { rm.closest('.pathrow').remove(); return; }
+  const pick = e.target.closest('[data-pick]'); if (!pick) return;
+  const input = $('input', pick.closest('.pathrow'));
+  pick.disabled = true;
+  try {
+    const { path } = await api('/api/pick-folder', { start: input.value, prompt: pick.dataset.pick === 'lib' ? 'Choose the Clip Collector library folder' : 'Choose a folder to watch for screen recordings' });
+    if (path) input.value = path;
+  } catch (err) { fail(err); } finally { pick.disabled = false; }
+});
 async function saveSettings() {
   const f = $('#settingsForm');
-  S.config = { ...S.config, ...(await api('/api/config', { osc: oscFromForm(), cookiesFromBrowser: f.cookies.value })) };
+  const body = { osc: oscFromForm(), cookiesFromBrowser: f.cookies.value };
+  const lib = f.libraryRoot.value.trim(), watch = watchInputs();
+  if (lib && lib !== tildePath(S.config.libraryRoot)) body.libraryRoot = lib;
+  if (watch.join('\n') !== (S.config.watchDirs || []).map(tildePath).join('\n')) body.watchDirs = watch;
+  S.config = { ...S.config, ...(await api('/api/config', body)) };
 }
-$('#settingsDlg').addEventListener('close', () => { if ($('#settingsDlg').returnValue === 'save') saveSettings().then(() => toast('Settings saved', 'ok')).catch(fail); });
+// Save before closing, so a bad path keeps the dialog open with the error shown.
+$('#settingsForm').addEventListener('submit', async e => {
+  if (e.submitter?.value !== 'save') return;
+  e.preventDefault();
+  try { await saveSettings(); $('#settingsDlg').close('save'); toast('Settings saved', 'ok'); }
+  catch (err) { const box = $('#settingsErr'); box.textContent = err.message; box.hidden = false; }
+});
 $('#oscTest').onclick = async () => {
   try { await saveSettings(); const { ok } = await api('/api/osc-test', {}); toast(ok ? `Test message sent to ${S.config.osc.host}:${S.config.osc.port}` : 'OSC is disabled', ok ? 'ok' : 'err'); }
   catch (e) { fail(e); }
@@ -896,6 +926,7 @@ function connect() {
     if (m.type === 'job') onJob(m.job);
     else if (m.type === 'jobgone') { S.jobs.delete(m.id); $(`#jobs .job[data-id="${m.id}"]`)?.remove(); if (!S.jobs.size) renderJobs(); updateJobCount(); }
     else if (m.type === 'inbox') { S.inbox = m.items; renderInbox(); }
+    else if (m.type === 'library') boot();
     else if (m.type === 'fs') {
       refreshTreeSoon();
       if (m.dirs.some(d => d === S.cur)) loadFilesSoon();

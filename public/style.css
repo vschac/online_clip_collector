@@ -207,6 +207,13 @@ dialog label { display: inline-flex; gap: 6px; align-items: center; color: var(-
 #logDlg { width: 760px; }
 #logBody { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font: 11px/1.45 var(--mono); max-height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 0; }
 #settingsDlg { width: 640px; max-height: 88vh; }
+#settingsDlg .field { margin: 8px 0 12px; }
+#settingsDlg .fl { display: block; color: var(--text); margin-bottom: 4px; }
+.pathrow { display: flex; gap: 6px; margin-bottom: 4px; }
+.pathrow input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px; }
+.pathrow .rm { padding: 0 8px; }
+#addWatch { margin-left: 0; }
+#settingsErr { color: var(--err); margin: 10px 0 0; }
 a.bm { display: inline-block; background: var(--accent); color: var(--accent-ink); padding: 5px 12px; border-radius: 5px; text-decoration: none; font-weight: 600; cursor: grab; }
 .tool { display: flex; gap: 10px; font: 11px var(--mono); padding: 2px 0; }
 .tool .n { width: 80px; color: var(--muted); }
