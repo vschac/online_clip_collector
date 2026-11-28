@@ -1,0 +1,891 @@
+// Clip Collector — frontend. Vanilla JS, no build step.
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const enc = encodeURIComponent;
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('cc.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('cc.' + k, JSON.stringify(v)); } catch {} },
+};
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `${r.status} ${r.statusText}`);
+  return j;
+}
+
+// ───────────── state ─────────────
+const S = {
+  tree: null, cur: LS.get('cur', ''), files: [], view: [], sel: new Set(), anchor: null, focus: null,
+  jobs: new Map(), inbox: [], presets: [], caps: {}, config: { pinned: [], autoConvert: {}, osc: {} }, bookmarklet: '',
+  collapsed: new Set(LS.get('collapsed', [])), newRefs: new Set(), pendingSelect: null, filesSig: '',
+};
+
+// ───────────── formatting ─────────────
+function fmtDur(s) {
+  if (!s) return '';
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
+}
+function fmtSize(n) { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return `${n.toFixed(i > 1 ? 1 : 0)} ${u[i]}`; }
+function fmtFps(f) { return f ? (Number.isInteger(f) ? f : f.toFixed(2)) + 'fps' : ''; }
+const media = f => `/media?ref=${enc(f.ref)}`;
+const proxy = f => `/proxy?ref=${enc(f.ref)}`;
+const thumb = f => `/thumb?ref=${enc(f.ref)}&v=${Math.round(f.mtime)}`;
+const absToRef = abs => {
+  const root = S.config.libraryRoot;
+  return abs.startsWith(root + '/') ? 'lib:' + abs.slice(root.length + 1) : null;
+};
+const relDir = ref => { const p = ref.slice(4); const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i); };
+const srcHost = url => { try { const h = new URL(url).hostname.replace(/^www\./, ''); return /youtu/.test(h) ? 'youtube' : /pinterest|pin\.it/.test(h) ? 'pinterest' : h; } catch { return ''; } };
+const presetLabel = key => (S.presets.find(p => p.key === key) || {}).label || key;
+const folderLabel = rel => '/' + rel;
+
+// ───────────── toasts & menu ─────────────
+function toast(msg, kind = '', ms = 2600) {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), kind === 'err' ? Math.max(ms, 5000) : ms);
+}
+const fail = e => toast(e.message || String(e), 'err');
+
+const menu = $('#menu');
+function showMenu(items, x, y) {
+  menu.innerHTML = '';
+  for (const it of items) {
+    if (it === 'sep') { menu.insertAdjacentHTML('beforeend', '<div class="sep"></div>'); continue; }
+    if (it.lbl) { menu.insertAdjacentHTML('beforeend', `<div class="lbl">${esc(it.lbl)}</div>`); continue; }
+    const d = document.createElement('div');
+    d.className = 'mi' + (it.on ? ' on' : '') + (it.dis ? ' dis' : '');
+    d.innerHTML = `<span>${esc(it.label)}</span>${it.k ? `<span class="k">${esc(it.k)}</span>` : ''}`;
+    if (it.title) d.title = it.title;
+    d.onclick = () => { hideMenu(); it.act && Promise.resolve(it.act()).catch(fail); };
+    menu.append(d);
+  }
+  menu.hidden = false;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.max(6, Math.min(x, innerWidth - r.width - 6)) + 'px';
+  menu.style.top = Math.max(6, Math.min(y, innerHeight - r.height - 6)) + 'px';
+}
+function hideMenu() { menu.hidden = true; }
+document.addEventListener('mousedown', e => { if (!menu.hidden && !menu.contains(e.target)) hideMenu(); });
+window.addEventListener('blur', hideMenu);
+
+// Cancel buttons are type=button so Enter submits the primary action, not Cancel.
+$$('[data-close]').forEach(b => { b.onclick = () => b.closest('dialog').close('cancel'); });
+
+function askText(title, value = '', selectStem = false) {
+  const dlg = $('#promptDlg'), inp = $('#promptInput');
+  $('#promptTitle').textContent = title;
+  inp.value = value;
+  dlg.returnValue = '';
+  dlg.showModal();
+  inp.focus();
+  const dot = value.lastIndexOf('.');
+  if (selectStem && dot > 0) inp.setSelectionRange(0, dot); else inp.select();
+  return new Promise(res => dlg.addEventListener('close', () => res(dlg.returnValue === 'ok' && inp.value.trim() ? inp.value.trim() : null), { once: true }));
+}
+
+// ───────────── tree ─────────────
+function flatFolders(n = S.tree, out = []) { if (!n) return out; out.push(n.rel); n.children.forEach(c => flatFolders(c, out)); return out; }
+function findNode(rel, n = S.tree) { if (!n) return null; if (n.rel === rel) return n; for (const c of n.children) { const f = findNode(rel, c); if (f) return f; } return null; }
+
+function renderTree() {
+  if (!S.tree) return;
+  const rootName = (S.config.libraryRoot || 'library').split('/').pop();
+  const out = [];
+  const walk = (n, depth) => {
+    const kids = n.children.length, open = !S.collapsed.has(n.rel);
+    const key = S.config.pinned.indexOf(n.rel);
+    const auto = S.config.autoConvert[n.rel];
+    out.push(`<div class="node${n.rel === S.cur ? ' cur' : ''}" data-rel="${esc(n.rel)}" style="--depth:${depth}">`
+      + `<span class="tw">${kids ? (open ? '▾' : '▸') : ''}</span>`
+      + `<span class="nm">${esc(n.rel ? n.name : rootName)}</span>`
+      + (auto ? `<span class="auto" title="Files filed here auto-convert to ${esc(presetLabel(auto))}">→${esc(presetLabel(auto))}</span>` : '')
+      + (key >= 0 ? `<span class="key" title="Press ${key + 1} to move selection here">${key + 1}</span>` : '')
+      + `<span class="ct">${n.count || ''}</span><button class="icon sm more" title="Folder options">⋯</button></div>`);
+    if (kids && open) n.children.forEach(c => walk(c, depth + 1));
+  };
+  walk(S.tree, 0);
+  $('#tree').innerHTML = out.join('');
+}
+
+const tree = $('#tree');
+tree.addEventListener('click', e => {
+  const node = e.target.closest('.node'); if (!node) return;
+  const rel = node.dataset.rel;
+  if (e.target.closest('.more')) { const r = e.target.getBoundingClientRect(); return folderMenu(rel, r.left, r.bottom + 2); }
+  if (e.target.closest('.tw') && findNode(rel)?.children.length) {
+    S.collapsed.has(rel) ? S.collapsed.delete(rel) : S.collapsed.add(rel);
+    LS.set('collapsed', [...S.collapsed]);
+    return renderTree();
+  }
+  navigate(rel);
+});
+tree.addEventListener('contextmenu', e => {
+  const node = e.target.closest('.node'); if (!node) return;
+  e.preventDefault(); folderMenu(node.dataset.rel, e.clientX, e.clientY);
+});
+
+function folderMenu(rel, x, y) {
+  const key = S.config.pinned.indexOf(rel);
+  const auto = S.config.autoConvert[rel] || '';
+  const items = [
+    { label: 'New subfolder…', k: 'N', act: () => newFolder(rel) },
+    key >= 0 ? { label: `Unpin from key ${key + 1}`, act: () => setPinned(S.config.pinned.filter(r => r !== rel)) }
+      : { label: S.config.pinned.length >= 9 ? 'Pin to key (all 9 used)' : `Pin to key ${S.config.pinned.length + 1}`, dis: S.config.pinned.length >= 9, act: () => setPinned([...S.config.pinned, rel]) },
+    { label: 'Reveal in Finder', act: () => api('/api/reveal-folder', { rel }) },
+    { label: 'Send folder path to TD', act: () => api('/api/td', { rel }).then(() => toast('Sent to TD', 'ok')) },
+    { label: 'Copy folder path', act: () => copyText(S.config.libraryRoot + (rel ? '/' + rel : '')) },
+  ];
+  if (rel) items.push({ label: 'Rename…', act: () => renameFolder(rel) }, { label: 'Move folder to Trash', act: () => trashFolder(rel) });
+  items.push('sep', { lbl: 'Auto-convert files filed here' }, { label: 'Off', on: !auto, act: () => setAuto(rel, '') });
+  for (const p of S.presets.filter(p => p.kind !== 'image')) items.push({ label: p.label, on: auto === p.key, dis: !p.available, title: p.hint, act: () => setAuto(rel, p.key) });
+  showMenu(items, x, y);
+}
+
+async function setPinned(pinned) { S.config = { ...S.config, ...(await api('/api/config', { pinned })) }; renderTree(); }
+async function setAuto(rel, preset) {
+  S.config = { ...S.config, ...(await api('/api/config', { autoConvert: { [rel]: preset } })) };
+  renderTree();
+  if (preset) toast(`Clips filed into ${folderLabel(rel)} will auto-convert to ${presetLabel(preset)}`, 'ok');
+}
+async function newFolder(parent = S.cur) {
+  const name = await askText(`New folder in ${folderLabel(parent)}`);
+  if (!name) return;
+  const { rel } = await api('/api/mkdir', { rel: parent ? `${parent}/${name}` : name });
+  S.collapsed.delete(parent);
+  await refreshTree();
+  navigate(rel);
+}
+async function renameFolder(rel) {
+  const old = rel.split('/').pop();
+  const name = await askText('Rename folder', old);
+  if (!name || name === old) return;
+  const { ref } = await api('/api/rename', { ref: 'lib:' + rel, name });
+  const nrel = ref.slice(4);
+  const fix = r => r === rel || r.startsWith(rel + '/') ? nrel + r.slice(rel.length) : r;
+  if (S.config.pinned.some(r => fix(r) !== r)) await setPinned(S.config.pinned.map(fix));
+  if (S.cur === rel || S.cur.startsWith(rel + '/')) S.cur = fix(S.cur);
+  await refreshTree(); navigate(S.cur);
+}
+async function trashFolder(rel) {
+  const n = findNode(rel);
+  if (!confirm(`Move folder "${rel}"${n && n.count ? ` and its ${n.count} file(s)` : ''} to the Trash?`)) return;
+  await api('/api/trash-folder', { rel });
+  if (S.config.pinned.includes(rel)) await setPinned(S.config.pinned.filter(r => r !== rel));
+  if (S.cur === rel || S.cur.startsWith(rel + '/')) S.cur = rel.split('/').slice(0, -1).join('/');
+  await refreshTree(); navigate(S.cur);
+}
+
+async function refreshTree() { S.tree = await api('/api/tree'); if (!findNode(S.cur)) S.cur = ''; renderTree(); }
+const refreshTreeSoon = debounce(() => refreshTree().catch(() => {}), 250);
+
+const rememberFolder = debounce(rel => api('/api/config', { lastFolder: rel }).catch(() => {}), 600);
+function navigate(rel) {
+  if (rel !== S.cur) { S.sel.clear(); S.anchor = S.focus = null; }
+  S.cur = rel; LS.set('cur', rel);
+  // Expand ancestors so the current folder is visible.
+  const parts = rel ? rel.split('/') : [];
+  for (let i = 0; i < parts.length; i++) S.collapsed.delete(parts.slice(0, i).join('/'));
+  renderTree(); renderCrumbs();
+  $('#destLabel').textContent = folderLabel(rel);
+  $('#dropHint b').textContent = folderLabel(rel);
+  rememberFolder(rel);
+  loadFiles();
+}
+
+function renderCrumbs() {
+  const rootName = (S.config.libraryRoot || 'library').split('/').pop();
+  const parts = S.cur ? S.cur.split('/') : [];
+  let acc = '';
+  const html = [`<a data-rel="">${esc(rootName)}</a>`];
+  for (const p of parts) { acc = acc ? `${acc}/${p}` : p; html.push(`<span class="sep">/</span><a data-rel="${esc(acc)}">${esc(p)}</a>`); }
+  const total = S.files.reduce((a, f) => a + f.size, 0);
+  html.push(`<span class="meta">${S.files.length} file${S.files.length === 1 ? '' : 's'}${total ? ' · ' + fmtSize(total) : ''}</span>`);
+  $('#crumbs').innerHTML = html.join('');
+}
+$('#crumbs').addEventListener('click', e => { const a = e.target.closest('a'); if (a) navigate(a.dataset.rel); });
+
+// ───────────── files grid ─────────────
+let loadSeq = 0;
+async function loadFiles() {
+  const seq = ++loadSeq, rel = S.cur;
+  if (!S.files.length || S.filesDir !== rel) $('#grid').innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const { files } = await api(`/api/files?dir=${enc(rel)}`);
+    if (seq !== loadSeq) return;
+    S.files = files; S.filesDir = rel;
+    const live = new Set(files.map(f => f.ref));
+    for (const r of [...S.sel]) if (!live.has(r)) S.sel.delete(r);
+    if (S.pendingSelect) { S.sel = new Set(S.pendingSelect.filter(r => live.has(r))); S.focus = [...S.sel][0] || null; S.pendingSelect = null; }
+    renderGrid(); renderCrumbs();
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    if (/outside|ENOENT|not found/i.test(e.message) && rel) return navigate('');
+    $('#grid').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+const loadFilesSoon = debounce(loadFiles, 250);
+
+function computeView() {
+  const q = $('#filter').value.trim().toLowerCase(), kind = $('#kind').value, sort = $('#sort').value;
+  let v = S.files.filter(f => (!kind || f.kind === kind) && (!q || f.name.toLowerCase().includes(q) || (f.codecLabel || '').toLowerCase().includes(q) || (f.source || '').toLowerCase().includes(q)));
+  const cmp = {
+    mtime: (a, b) => b.mtime - a.mtime,
+    name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
+    size: (a, b) => b.size - a.size,
+    dur: (a, b) => (b.dur || 0) - (a.dur || 0),
+  }[sort];
+  return v.sort(cmp);
+}
+
+function badges(f) {
+  const b = [];
+  if (f.codecLabel) b.push(`<span class="b codec${f.codec === 'hap' ? ' hap' : ''}">${esc(f.codecLabel)}</span>`);
+  if (f.w) b.push(`<span class="b">${f.w}×${f.h}</span>`);
+  if (f.kind === 'video' && f.fps) b.push(`<span class="b">${fmtFps(f.fps)}</span>`);
+  if (f.alpha) b.push('<span class="b alpha" title="Has an alpha channel">α</span>');
+  if (f.vfr) b.push('<span class="b vfr" title="Variable frame rate — stutters and seeks badly in TD. Any video preset fixes it.">VFR</span>');
+  if (f.kind === 'video' && !f.audio) b.push('<span class="b" title="No audio track">mute</span>');
+  const h = srcHost(f.source);
+  if (h) b.push(`<span class="b src" title="${esc(f.source)}">${esc(h)}</span>`);
+  return b.join('');
+}
+
+function cardHTML(f) {
+  const cls = ['card', S.sel.has(f.ref) && 'sel', S.focus === f.ref && 'focus', S.newRefs.has(f.ref) && 'new'].filter(Boolean).join(' ');
+  const visual = f.kind === 'video' || f.kind === 'image';
+  return `<div class="${cls}" data-ref="${esc(f.ref)}" draggable="true">
+    <div class="th">${visual ? `<img loading="lazy" decoding="async" src="${thumb(f)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'ph',textContent:'no preview'}))">` : `<span class="ph">${esc(f.kind === 'audio' ? '♪ audio' : (f.name.split('.').pop() || 'file'))}</span>`}
+      ${f.dur ? `<span class="dur">${fmtDur(f.dur)}</span>` : ''}<span class="chk">✓</span><span class="scrub"></span></div>
+    <div class="info"><div class="nm2" title="${esc(f.name)}">${esc(f.name)}</div><div class="badges">${badges(f)}<span class="b">${fmtSize(f.size)}</span></div></div>
+  </div>`;
+}
+
+function renderGrid() {
+  endHover();
+  S.view = computeView();
+  const grid = $('#grid');
+  if (!S.view.length) {
+    grid.innerHTML = S.files.length ? '<div class="empty">Nothing matches the filter.</div>'
+      : `<div class="empty">This folder is empty. Paste a link (⌘V), drop files here, or file something from the Inbox.</div>`;
+  } else grid.innerHTML = S.view.map(cardHTML).join('');
+  S.newRefs.clear();
+  updateSelUI();
+}
+
+function updateSelUI() {
+  for (const c of $$('#grid .card')) {
+    c.classList.toggle('sel', S.sel.has(c.dataset.ref));
+    c.classList.toggle('focus', S.focus === c.dataset.ref && S.sel.size > 1);
+  }
+  const n = S.sel.size;
+  $('#selbar').hidden = !n;
+  $('#selCount').textContent = `${n} selected`;
+}
+const fileByRef = ref => S.files.find(f => f.ref === ref) || S.inbox.find(f => f.ref === ref);
+const selFiles = () => [...S.sel].map(fileByRef).filter(Boolean);
+
+const grid = $('#grid');
+grid.addEventListener('click', e => {
+  const card = e.target.closest('.card');
+  if (!card) { if (e.target === grid) { S.sel.clear(); updateSelUI(); } return; }
+  const ref = card.dataset.ref;
+  if (e.shiftKey && S.anchor) {
+    const refs = S.view.map(f => f.ref), a = refs.indexOf(S.anchor), b = refs.indexOf(ref);
+    if (!e.metaKey) S.sel.clear();
+    refs.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(r => S.sel.add(r));
+  } else if (e.metaKey || e.ctrlKey || e.target.closest('.chk')) {
+    S.sel.has(ref) ? S.sel.delete(ref) : S.sel.add(ref);
+    S.anchor = ref;
+  } else {
+    S.sel = new Set([ref]); S.anchor = ref;
+  }
+  S.focus = ref;
+  updateSelUI();
+});
+grid.addEventListener('dblclick', e => { const c = e.target.closest('.card'); if (c) openPreview(c.dataset.ref); });
+grid.addEventListener('contextmenu', e => {
+  const c = e.target.closest('.card'); if (!c) return;
+  e.preventDefault();
+  if (!S.sel.has(c.dataset.ref)) { S.sel = new Set([c.dataset.ref]); S.anchor = S.focus = c.dataset.ref; updateSelUI(); }
+  showMenu([
+    { label: 'Preview', k: 'Space', act: () => openPreview(c.dataset.ref) },
+    { label: 'Convert…', k: 'C', act: () => openConvert() },
+    { label: 'Move to…', k: 'M', act: () => moveMenu(e.clientX, e.clientY) },
+    { label: 'Rename…', k: '↵', act: rename },
+    'sep',
+    { label: 'Reveal in Finder', k: 'R', act: reveal },
+    { label: 'Open in default app', act: () => Promise.all(selFiles().map(f => api('/api/open', { ref: f.ref }))) },
+    { label: 'Copy path', k: '⌘⇧C', act: copyPaths },
+    { label: 'Send to TD', k: 'T', act: sendTD },
+    'sep',
+    { label: 'Move to Trash', k: '⌫', act: trash },
+  ], e.clientX, e.clientY);
+});
+
+// Hover scrub: move the mouse across a thumbnail to scrub through the clip.
+let hover = null;
+function startHover(card) {
+  const f = fileByRef(card.dataset.ref);
+  if (!f || f.kind !== 'video') return;
+  const th = $('.th', card);
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto';
+  hover = { card, f, v, th, want: null, ready: false, timer: 0 };
+  const go = () => {
+    if (hover?.v !== v) return;
+    if (!f.playable) th.insertAdjacentHTML('beforeend', '<span class="spin">building preview…</span>');
+    v.src = f.playable ? media(f) : proxy(f);
+    th.append(v);
+  };
+  // Proxies cost an encode, so only ask for one when the pointer rests for a moment.
+  hover.timer = setTimeout(go, f.playable ? 60 : 350);
+  v.addEventListener('loadedmetadata', () => { hover && hover.v === v && (hover.ready = true, $('.spin', th)?.remove(), seek()); });
+  v.addEventListener('seeked', () => seek());
+  v.addEventListener('error', () => { $('.spin', th)?.remove(); v.remove(); });
+}
+function seek() {
+  if (!hover || !hover.ready || hover.v.seeking || hover.want == null) return;
+  const d = hover.v.duration;
+  if (isFinite(d) && d > 0) hover.v.currentTime = Math.min(d - 0.05, hover.want * d);
+  hover.want = null;
+}
+function endHover() {
+  if (!hover) return;
+  clearTimeout(hover.timer);
+  hover.v.removeAttribute('src'); hover.v.load(); hover.v.remove();
+  $('.spin', hover.th)?.remove();
+  const sb = $('.scrub', hover.th); if (sb) sb.style.width = '0';
+  hover = null;
+}
+grid.addEventListener('mouseover', e => {
+  const card = e.target.closest('.card');
+  if (card === hover?.card) return;
+  endHover();
+  if (card) startHover(card);
+});
+grid.addEventListener('mouseleave', endHover);
+grid.addEventListener('mousemove', e => {
+  if (!hover) return;
+  const r = hover.th.getBoundingClientRect();
+  if (e.clientY > r.bottom) return;
+  const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  hover.want = frac;
+  const sb = $('.scrub', hover.th); if (sb) sb.style.width = frac * 100 + '%';
+  seek();
+});
+
+// Drag clips (or inbox items) onto folders.
+const DRAG_T = 'application/x-clip-refs';
+document.addEventListener('dragstart', e => {
+  const card = e.target.closest?.('.card, .ib');
+  if (!card) return;
+  let refs;
+  if (card.classList.contains('card')) {
+    if (!S.sel.has(card.dataset.ref)) { S.sel = new Set([card.dataset.ref]); S.anchor = S.focus = card.dataset.ref; updateSelUI(); }
+    refs = [...S.sel];
+  } else refs = [card.dataset.ref];
+  e.dataTransfer.setData(DRAG_T, JSON.stringify(refs));
+  e.dataTransfer.setData('text/plain', refs.map(r => fileByRef(r)?.path).filter(Boolean).join('\n'));
+  e.dataTransfer.effectAllowed = 'copyMove';
+  endHover();
+});
+const isInternal = e => e.dataTransfer.types.includes(DRAG_T);
+const isFiles = e => e.dataTransfer.types.includes('Files');
+tree.addEventListener('dragover', e => {
+  const node = e.target.closest('.node');
+  if (!node || !(isInternal(e) || isFiles(e))) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = isInternal(e) ? 'move' : 'copy';
+  $$('.node.drop').forEach(n => n !== node && n.classList.remove('drop'));
+  node.classList.add('drop');
+});
+tree.addEventListener('dragleave', e => { const n = e.target.closest('.node'); if (n && !n.contains(e.relatedTarget)) n.classList.remove('drop'); });
+tree.addEventListener('drop', e => {
+  const node = e.target.closest('.node'); if (!node) return;
+  e.preventDefault();
+  node.classList.remove('drop');
+  const rel = node.dataset.rel;
+  if (isInternal(e)) moveTo(JSON.parse(e.dataTransfer.getData(DRAG_T)), rel).catch(fail);
+  else uploadFiles(e.dataTransfer, rel);
+});
+
+let dragDepth = 0;
+const center = $('#center');
+center.addEventListener('dragenter', e => { if (!isFiles(e) || isInternal(e)) return; dragDepth++; $('#dropHint').classList.add('on'); });
+center.addEventListener('dragleave', e => { if (!isFiles(e) || isInternal(e)) return; if (--dragDepth <= 0) { dragDepth = 0; $('#dropHint').classList.remove('on'); } });
+center.addEventListener('dragover', e => { if (isFiles(e) && !isInternal(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+center.addEventListener('drop', e => {
+  if (!isFiles(e) || isInternal(e)) return;
+  e.preventDefault(); dragDepth = 0; $('#dropHint').classList.remove('on');
+  uploadFiles(e.dataTransfer, S.cur);
+});
+document.addEventListener('dragover', e => { if (isFiles(e)) e.preventDefault(); }); // never navigate away on a stray drop
+document.addEventListener('drop', e => { if (isFiles(e)) e.preventDefault(); });
+
+async function uploadFiles(dt, rel) {
+  const items = [...(dt.items || [])];
+  const files = [];
+  for (let i = 0; i < dt.files.length; i++) {
+    const entry = items[i]?.webkitGetAsEntry?.();
+    if (entry?.isDirectory) { toast(`Skipped folder "${entry.name}" — drop the files inside it instead`, 'err'); continue; }
+    files.push(dt.files[i]);
+  }
+  if (!files.length) return;
+  toast(`Copying ${files.length} file${files.length > 1 ? 's' : ''} into ${folderLabel(rel)}…`);
+  const refs = [];
+  for (const f of files) {
+    try {
+      const { ref } = await fetch(`/api/upload?dir=${enc(rel)}&name=${enc(f.name || `pasted-${Date.now()}.png`)}`, { method: 'POST', body: f })
+        .then(async r => { const j = await r.json(); if (!r.ok) throw new Error(j.error); return j; });
+      refs.push(ref);
+    } catch (e) { toast(`${f.name}: ${e.message}`, 'err'); }
+  }
+  refs.forEach(r => S.newRefs.add(r));
+  if (rel === S.cur) { S.pendingSelect = refs; loadFiles(); }
+  if (refs.length) toast(`Added ${refs.length} file${refs.length > 1 ? 's' : ''}`, 'ok');
+}
+
+// ───────────── actions ─────────────
+async function moveTo(refs, rel) {
+  if (!refs.length) return;
+  const { moved } = await api('/api/move', { refs, dest: rel });
+  moved.forEach(r => S.newRefs.add(r));
+  refs.forEach(r => S.sel.delete(r));
+  const auto = S.config.autoConvert[rel];
+  toast(`Moved ${moved.length} → ${folderLabel(rel)}${auto ? ` · converting to ${presetLabel(auto)}` : ''}`, 'ok');
+  loadFiles();
+  return moved;
+}
+function moveMenu(x, y) {
+  const refs = [...S.sel]; if (!refs.length) return;
+  if (x == null) { const r = $('#selbar').getBoundingClientRect(); x = r.left + r.width / 2 - 100; y = r.top - 10; }
+  const items = [{ label: 'New folder…', act: async () => {
+    const name = await askText(`New folder in ${folderLabel(S.cur)}`); if (!name) return;
+    const { rel } = await api('/api/mkdir', { rel: S.cur ? `${S.cur}/${name}` : name });
+    await moveTo(refs, rel); refreshTree();
+  } }, 'sep'];
+  for (const rel of flatFolders()) {
+    const k = S.config.pinned.indexOf(rel);
+    items.push({ label: folderLabel(rel), k: k >= 0 ? String(k + 1) : '', dis: rel === S.cur && refs.every(r => r.startsWith('lib:')), act: () => moveTo(refs, rel) });
+  }
+  showMenu(items, x, Math.max(10, y - Math.min(items.length * 26, innerHeight * 0.7)));
+}
+async function rename() {
+  const files = selFiles(); if (!files.length) return;
+  if (files.length === 1) {
+    const f = files[0];
+    const name = await askText('Rename', f.name, true);
+    if (!name || name === f.name) return;
+    const { ref } = await api('/api/rename', { ref: f.ref, name });
+    S.pendingSelect = [ref];
+  } else {
+    const base = await askText(`Rename ${files.length} files — base name (numbered _01, _02…)`, files[0].name.replace(/\.[^.]+$/, '').replace(/[_ -]*\d+$/, ''));
+    if (!base) return;
+    const pad = String(files.length).length < 2 ? 2 : String(files.length).length;
+    const sorted = files.slice().sort((a, b) => S.view.indexOf(a) - S.view.indexOf(b));
+    const refs = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const f = sorted[i], ext = f.name.includes('.') ? f.name.slice(f.name.lastIndexOf('.')) : '';
+      try { refs.push((await api('/api/rename', { ref: f.ref, name: `${base}_${String(i + 1).padStart(pad, '0')}${ext}` })).ref); } catch (e) { toast(`${f.name}: ${e.message}`, 'err'); }
+    }
+    S.pendingSelect = refs;
+  }
+  loadFiles();
+}
+const reveal = () => { const f = selFiles()[0]; if (f) return api('/api/reveal', { ref: f.ref }); };
+async function copyText(t) { await navigator.clipboard.writeText(t); toast('Copied path' + (t.includes('\n') ? 's' : ''), 'ok', 1400); }
+const copyPaths = () => copyText(selFiles().map(f => f.path).join('\n'));
+async function sendTD() {
+  const refs = [...S.sel]; if (!refs.length) return;
+  await api('/api/td', { refs });
+  toast(`Sent ${refs.length} to TouchDesigner (${S.config.osc.host}:${S.config.osc.port})`, 'ok');
+}
+async function trash() {
+  const refs = [...S.sel]; if (!refs.length) return;
+  await api('/api/trash', { refs });
+  S.sel.clear();
+  toast(`Moved ${refs.length} to the Trash`, 'ok');
+  loadFiles();
+}
+
+$('#selbar').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const act = b.dataset.act;
+  const r = b.getBoundingClientRect();
+  ({
+    convert: () => openConvert(), move: () => moveMenu(r.left, r.top), rename, reveal, copy: copyPaths, td: sendTD, trash,
+    clear: () => { S.sel.clear(); updateSelUI(); },
+  })[act]?.().catch?.(fail);
+});
+
+// ───────────── convert dialog ─────────────
+let convRefs = [], convPreset = LS.get('preset', '');
+function openConvert(refs = [...S.sel]) {
+  if (!refs.length) return toast('Select some clips first');
+  convRefs = refs;
+  const files = refs.map(fileByRef).filter(Boolean);
+  const kinds = new Set(files.map(f => f.kind));
+  const fits = p => p.kind === 'video' ? kinds.has('video') : p.kind === 'audio' ? kinds.has('video') || kinds.has('audio') : kinds.has('image');
+  const groups = {};
+  for (const p of S.presets) (groups[p.group] ||= []).push(p);
+  $('#presets').innerHTML = Object.entries(groups).map(([g, ps]) => `<div class="pg"><h4>${esc(g)}</h4><div class="items">${ps.map(p =>
+    `<button type="button" class="preset${p.available ? '' : ' na'}" data-key="${p.key}" ${p.available && fits(p) ? '' : 'disabled'} title="${esc(p.hint || p.desc)}"><b>${esc(p.label)}</b><span>${esc(p.available ? p.desc : p.hint)}</span></button>`).join('')}</div></div>`).join('');
+  const opts = LS.get('convOpts', {});
+  const form = $('#convertDlg form');
+  form.fps.value = opts.fps || 'source'; form.width.value = opts.width || ''; form.crop.value = opts.crop || ''; form.audio.checked = opts.audio !== false;
+  $('#convCount').textContent = `${files.length} file${files.length > 1 ? 's' : ''}`;
+  const usable = $$('#presets .preset:not([disabled])').map(b => b.dataset.key);
+  pickPreset(usable.includes(convPreset) ? convPreset : usable[0] || '');
+  $('#convertDlg').returnValue = '';
+  $('#convertDlg').showModal();
+}
+function pickPreset(key) {
+  convPreset = key;
+  $$('#presets .preset').forEach(b => b.classList.toggle('on', b.dataset.key === key));
+  $('#convGo').disabled = !key;
+}
+$('#presets').addEventListener('click', e => { const b = e.target.closest('.preset'); if (b && !b.disabled) pickPreset(b.dataset.key); });
+$('#presets').addEventListener('dblclick', e => { const b = e.target.closest('.preset'); if (b && !b.disabled) { pickPreset(b.dataset.key); $('#convertDlg').close('go'); } });
+$('#convertDlg').addEventListener('close', async () => {
+  if ($('#convertDlg').returnValue !== 'go' || !convPreset) return;
+  const form = $('#convertDlg form');
+  const opts = { fps: form.fps.value, width: form.width.value, crop: form.crop.value, audio: form.audio.checked };
+  LS.set('convOpts', opts); LS.set('preset', convPreset);
+  const p = S.presets.find(x => x.key === convPreset);
+  const ok = f => p.kind === 'video' ? f.kind === 'video' : p.kind === 'audio' ? f.kind === 'video' || f.kind === 'audio' : f.kind === 'image';
+  const files = convRefs.map(fileByRef).filter(Boolean);
+  const refs = files.filter(ok).map(f => f.ref);
+  try {
+    if (!refs.length) throw new Error(`None of the selected files can be converted with ${p.label}`);
+    await api('/api/convert', { refs, preset: convPreset, opts });
+    toast(`Converting ${refs.length} → ${p.label}${refs.length < files.length ? ` (skipped ${files.length - refs.length} of the wrong type)` : ''}`, 'ok');
+  } catch (e) { fail(e); }
+});
+
+// ───────────── preview ─────────────
+let previewRef = null;
+function openPreview(ref) {
+  const f = fileByRef(ref); if (!f) return;
+  previewRef = ref;
+  const browserImg = /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(f.name);
+  const stage = f.kind === 'video' ? `<video src="${f.playable ? media(f) : proxy(f)}" controls autoplay loop muted playsinline></video>`
+    : f.kind === 'image' ? `<img src="${browserImg ? media(f) : thumb(f)}" alt="">`
+    : f.kind === 'audio' ? `<audio src="${media(f)}" controls autoplay></audio>` : '<span class="ph">no preview</span>';
+  const row = (k, v) => v ? `<dt>${k}</dt><dd>${v}</dd>` : '';
+  $('#previewBody').innerHTML = `<div class="stage">${stage}</div><div class="side">
+    <h2>${esc(f.name)}</h2>
+    <dl>
+      ${row('Codec', esc(f.codecLabel))}${row('Size', f.w ? `${f.w}×${f.h}` : '')}
+      ${row('Frame rate', f.fps ? `${fmtFps(f.fps)}${f.vfr ? ' <span class="b vfr">VFR</span>' : ''}` : '')}
+      ${row('Duration', fmtDur(f.dur))}${row('Pixel fmt', esc(f.pix))}${row('Alpha', f.alpha ? 'yes' : '')}
+      ${row('Audio', f.kind === 'video' ? (f.audio ? 'yes' : 'none') : '')}${row('File size', fmtSize(f.size))}
+      ${row('Added', new Date(f.mtime).toLocaleString())}
+      ${row('Source', f.source ? `<a href="${esc(f.source)}" target="_blank" rel="noreferrer">${esc(f.source)}</a>` : '')}
+      ${row('Path', esc(f.path))}
+    </dl>
+    ${f.kind === 'video' && !f.playable ? '<p class="note">Your browser can’t play this codec, so this is a 480p preview copy.</p>' : ''}
+    <div class="row">
+      <button data-p="convert">Convert…</button><button data-p="reveal">Reveal</button><button data-p="copy">Copy path</button>
+      <button data-p="td">Send to TD</button><button data-p="open">Open</button>
+    </div>
+    <p class="note">← → for previous / next · Esc to close</p>
+  </div>`;
+  const dlg = $('#previewDlg');
+  if (!dlg.open) dlg.showModal();
+}
+$('#previewBody').addEventListener('click', e => {
+  const b = e.target.closest('button[data-p]'); if (!b) return;
+  const ref = previewRef, f = fileByRef(ref);
+  const p = b.dataset.p;
+  if (p === 'convert') { $('#previewDlg').close(); openConvert([ref]); }
+  else if (p === 'reveal') api('/api/reveal', { ref }).catch(fail);
+  else if (p === 'copy') copyText(f.path).catch(fail);
+  else if (p === 'td') api('/api/td', { refs: [ref] }).then(() => toast('Sent to TD', 'ok')).catch(fail);
+  else if (p === 'open') api('/api/open', { ref }).catch(fail);
+});
+$('#previewDlg').addEventListener('close', () => { $('#previewBody').innerHTML = ''; previewRef = null; });
+$('#previewDlg').addEventListener('click', e => { if (e.target === $('#previewDlg')) $('#previewDlg').close(); });
+$('#previewDlg').addEventListener('keydown', e => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const list = S.view.length && S.view.some(f => f.ref === previewRef) ? S.view : S.inbox;
+  const i = list.findIndex(f => f.ref === previewRef);
+  const n = list[i + (e.key === 'ArrowRight' ? 1 : -1)];
+  if (n) { e.preventDefault(); openPreview(n.ref); if (list === S.view) { S.sel = new Set([n.ref]); S.anchor = S.focus = n.ref; updateSelUI(); } }
+});
+
+// ───────────── jobs ─────────────
+function jobHTML(j) {
+  const pct = Math.round((j.progress || 0) * 100);
+  const lane = j.kind === 'convert' ? 'convert' : j.kind === 'update' ? 'update' : 'download';
+  const st = j.status === 'running' ? (j.progress ? `${pct}%` : '…') : j.status;
+  let detail = j.detail || '';
+  if (j.status === 'running' && j.kind === 'convert' && j.speed) detail = `${detail} · ${j.speed}`;
+  if (j.status === 'done') detail = j.outputs.length ? `${j.outputs.length} file${j.outputs.length > 1 ? 's' : ''} → ${folderLabel(j.dest ?? relDir(absToRef(j.outputs[0]) || 'lib:'))}` : (j.detail || 'done');
+  if (j.status === 'queued') detail = j.kind === 'download' ? `→ ${folderLabel(j.dest || '')}` : 'waiting for encoder';
+  const btns = [];
+  if (j.status === 'done' && j.outputs.length && absToRef(j.outputs[0])) btns.push('<button data-j="show">show</button>');
+  if (j.status === 'queued' || j.status === 'running') btns.push('<button data-j="cancel">cancel</button>');
+  if ((j.status === 'error' || j.status === 'canceled') && j.kind !== 'update') btns.push('<button data-j="retry">retry</button>');
+  btns.push('<button data-j="log">log</button>');
+  return `<div class="t"><span class="lane">${lane}</span><span class="tt" title="${esc(j.url || j.title)}">${esc(j.title)}</span><span class="st">${esc(st)}</span></div>
+    <div class="bar"><i style="width:${j.status === 'done' ? 100 : pct}%"></i></div>
+    <div class="d"><span class="dt" title="${esc(detail)}">${esc(detail)}</span>${btns.join('')}</div>`;
+}
+function renderJob(j) {
+  const box = $('#jobs');
+  let el = box.querySelector(`.job[data-id="${j.id}"]`);
+  if (!el) {
+    $('.empty', box)?.remove();
+    el = document.createElement('div');
+    el.dataset.id = j.id;
+    const after = [...box.children].find(c => +c.dataset.id < j.id);
+    box.insertBefore(el, after || null);
+  }
+  el.className = `job ${j.status}`;
+  el.innerHTML = jobHTML(j);
+  updateJobCount();
+}
+function renderJobs() {
+  $('#jobs').innerHTML = S.jobs.size ? '' : '<div class="empty">No jobs yet.</div>';
+  [...S.jobs.values()].sort((a, b) => a.id - b.id).forEach(renderJob);
+  updateJobCount();
+}
+function updateJobCount() {
+  const active = [...S.jobs.values()].filter(j => j.status === 'running' || j.status === 'queued').length;
+  $('#jobCount').textContent = active ? `${active} active` : '';
+  document.title = active ? `(${active}) Clip Collector` : 'Clip Collector';
+}
+function onJob(j) {
+  const prev = S.jobs.get(j.id);
+  S.jobs.set(j.id, j);
+  renderJob(j);
+  if (prev && prev.status !== j.status) {
+    if (j.status === 'done') {
+      const refs = j.outputs.map(absToRef).filter(Boolean);
+      refs.forEach(r => S.newRefs.add(r));
+      if (j.kind !== 'update') toast(`${j.kind === 'convert' ? 'Converted' : 'Downloaded'}: ${j.title}`, 'ok');
+      else toast(`yt-dlp: ${j.detail}`, 'ok');
+      if (refs.some(r => relDir(r) === S.cur)) loadFilesSoon();
+    } else if (j.status === 'error') toast(`Failed: ${j.title} — ${j.detail}`, 'err');
+  }
+}
+$('#jobs').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-j]'); if (!b) return;
+  const id = +b.closest('.job').dataset.id, j = S.jobs.get(id);
+  try {
+    if (b.dataset.j === 'cancel') await api('/api/cancel', { id });
+    if (b.dataset.j === 'retry') await api('/api/retry', { id });
+    if (b.dataset.j === 'show') {
+      const refs = j.outputs.map(absToRef).filter(Boolean);
+      S.pendingSelect = refs;
+      const dir = relDir(refs[0]);
+      if (dir === S.cur) loadFiles(); else navigate(dir);
+      S.pendingSelect = refs;
+    }
+    if (b.dataset.j === 'log') {
+      const { log } = await api(`/api/job-log?id=${id}`);
+      $('#logBody').textContent = log.join('\n') || '(empty)';
+      $('#logDlg').showModal();
+    }
+  } catch (err) { fail(err); }
+});
+$('#logCopy').onclick = () => navigator.clipboard.writeText($('#logBody').textContent).then(() => toast('Copied log', 'ok', 1200));
+$('#clearJobs').onclick = () => api('/api/clear-jobs', {}).catch(fail);
+
+// ───────────── inbox ─────────────
+function renderInbox() {
+  const box = $('#inbox');
+  $('#inboxCount').textContent = S.inbox.length || '';
+  $('#fileAll').hidden = !S.inbox.length;
+  if (!S.inbox.length) { box.innerHTML = '<div class="empty">New screen recordings and screenshots on your Desktop show up here, ready to file.</div>'; return; }
+  box.innerHTML = S.inbox.map(f => `<div class="ib" data-ref="${esc(f.ref)}" draggable="true" title="${esc(f.path)}">
+    <img src="${thumb(f)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+    <div class="m"><div class="nm2">${esc(f.name)}</div><div class="badges">${f.dur ? `<span class="b">${fmtDur(f.dur)}</span>` : ''}${f.w ? `<span class="b">${f.w}×${f.h}</span>` : ''}${f.vfr ? '<span class="b vfr">VFR</span>' : ''}<span class="b">${fmtSize(f.size)}</span></div></div>
+    <div class="acts"><button data-i="file" title="Move into the current folder">File here</button>${f.kind === 'video' ? '<button data-i="conv" title="Move into the current folder, then pick a conversion">File + convert</button>' : ''}</div>
+  </div>`).join('');
+}
+$('#inbox').addEventListener('click', async e => {
+  const item = e.target.closest('.ib'); if (!item) return;
+  const ref = item.dataset.ref, b = e.target.closest('button[data-i]');
+  try {
+    if (!b) return openPreview(ref);
+    const moved = await moveTo([ref], S.cur);
+    if (b.dataset.i === 'conv' && moved?.length) {
+      await loadFiles();
+      openConvert(moved);
+    }
+  } catch (err) { fail(err); }
+});
+$('#fileAll').onclick = () => moveTo(S.inbox.map(f => f.ref), S.cur).catch(fail);
+
+// ───────────── download bar ─────────────
+const URL_RE = /https?:\/\/[^\s"'<>]+/g;
+async function queueUrls(urls) {
+  if (!urls.length) return;
+  const quality = $('#quality').value, mode = $('#mode').value;
+  await api('/api/download', { urls, dest: S.cur, quality, mode });
+  toast(`Queued ${urls.length} link${urls.length > 1 ? 's' : ''} → ${folderLabel(S.cur)}`, 'ok');
+}
+$('#grab').addEventListener('submit', e => {
+  e.preventDefault();
+  const raw = $('#url').value;
+  const urls = raw.match(URL_RE) || (raw.trim() ? [raw.trim()] : []);
+  queueUrls(urls).then(() => { $('#url').value = ''; }).catch(fail);
+});
+for (const id of ['quality', 'mode']) { const el = $('#' + id); el.value = LS.get(id, el.value); el.onchange = () => LS.set(id, el.value); }
+
+document.addEventListener('paste', e => {
+  if (e.target.closest?.('input, textarea, select') || $('dialog[open]')) return;
+  const files = e.clipboardData.files;
+  if (files && files.length) { e.preventDefault(); return uploadFiles(e.clipboardData, S.cur); }
+  const urls = (e.clipboardData.getData('text') || '').match(URL_RE);
+  if (urls) { e.preventDefault(); queueUrls([...new Set(urls)]).catch(fail); }
+  else toast('Clipboard has no link');
+});
+
+// ───────────── keyboard ─────────────
+function moveFocus(dx, dy, extend) {
+  const cards = $$('#grid .card'); if (!cards.length) return;
+  let i = cards.findIndex(c => c.dataset.ref === S.focus);
+  if (i < 0) i = 0;
+  else {
+    const top = cards[0].offsetTop, cols = Math.max(1, cards.findIndex(c => c.offsetTop !== top) < 0 ? cards.length : cards.findIndex(c => c.offsetTop !== top));
+    i = Math.max(0, Math.min(cards.length - 1, i + dx + dy * cols));
+  }
+  const ref = cards[i].dataset.ref;
+  if (extend) S.sel.add(ref); else { S.sel = new Set([ref]); S.anchor = ref; }
+  S.focus = ref;
+  updateSelUI();
+  cards[i].scrollIntoView({ block: 'nearest' });
+  if ($('#previewDlg').open) openPreview(ref);
+}
+document.addEventListener('keydown', e => {
+  if (e.target.closest?.('input, textarea, select') || $('dialog[open]')) {
+    if (e.key === 'Escape' && e.target === $('#filter')) { $('#filter').value = ''; $('#filter').blur(); renderGrid(); }
+    return;
+  }
+  if (!menu.hidden) { if (e.key === 'Escape') hideMenu(); return; }
+  const k = e.key, mod = e.metaKey || e.ctrlKey;
+  const run = fn => { e.preventDefault(); Promise.resolve(fn()).catch(fail); };
+  if (mod && k === 'a') return run(() => { S.view.forEach(f => S.sel.add(f.ref)); updateSelUI(); });
+  if (mod && e.shiftKey && k.toLowerCase() === 'c') return run(copyPaths);
+  if (mod || e.altKey) return;
+  if (/^[1-9]$/.test(k)) {
+    const rel = S.config.pinned[+k - 1];
+    if (rel == null) return run(() => toast(`No folder pinned to ${k} — use ⋯ on a folder to pin it`));
+    return run(() => S.sel.size && moveTo([...S.sel], rel));
+  }
+  switch (k) {
+    case 'Escape': return run(() => { S.sel.clear(); updateSelUI(); });
+    case ' ': return run(() => { const r = S.focus && S.sel.has(S.focus) ? S.focus : [...S.sel][0]; if (r) openPreview(r); });
+    case 'Enter': return run(rename);
+    case 'Backspace': case 'Delete': return run(trash);
+    case 'ArrowLeft': return run(() => moveFocus(-1, 0, e.shiftKey));
+    case 'ArrowRight': return run(() => moveFocus(1, 0, e.shiftKey));
+    case 'ArrowUp': return run(() => moveFocus(0, -1, e.shiftKey));
+    case 'ArrowDown': return run(() => moveFocus(0, 1, e.shiftKey));
+    case 'c': return run(() => openConvert());
+    case 'm': return run(() => moveMenu());
+    case 'r': return run(reveal);
+    case 't': return run(sendTD);
+    case 'n': return run(() => newFolder(S.cur));
+    case '/': return run(() => $('#filter').focus());
+    case ',': return run(openSettings);
+  }
+});
+
+$('#filter').addEventListener('input', debounce(renderGrid, 120));
+for (const id of ['kind', 'sort']) { const el = $('#' + id); el.value = LS.get(id, el.value); el.onchange = () => { LS.set(id, el.value); renderGrid(); }; }
+const zoom = $('#zoom');
+zoom.value = LS.get('zoom', 200);
+const applyZoom = () => { document.documentElement.style.setProperty('--card', zoom.value + 'px'); LS.set('zoom', +zoom.value); };
+zoom.oninput = applyZoom; applyZoom();
+$('#newFolder').onclick = () => newFolder(S.cur).catch(fail);
+
+// ───────────── settings ─────────────
+function renderCaps() {
+  const c = S.caps;
+  const chip = (name, ok, hint) => `<span class="cap ${ok ? 'ok' : 'no'}" title="${esc(hint)}">${name}${ok ? '' : ' ✕'}</span>`;
+  $('#caps').innerHTML = [
+    chip('yt-dlp', c.ytdlp, c.ytdlp ? `yt-dlp ${c.ytdlp}` : 'yt-dlp missing: brew install yt-dlp'),
+    chip('gallery-dl', c.galleryDl, c.galleryDl ? `gallery-dl ${c.galleryDl}` : 'Needed for Pinterest boards & image pins: brew install gallery-dl'),
+    chip('HAP', c.hap, c.hap ? 'HAP encoder available' : 'Your ffmpeg has no HAP encoder: brew install ffmpeg-full, then restart'),
+  ].join('');
+}
+$('#caps').onclick = () => openSettings();
+
+function openSettings() {
+  const f = $('#settingsForm'), c = S.config;
+  f.oscEnabled.checked = !!c.osc.enabled; f.oscHost.value = c.osc.host || ''; f.oscPort.value = c.osc.port || ''; f.oscAddress.value = c.osc.address || '';
+  f.cookies.value = c.cookiesFromBrowser || '';
+  $('#bookmarklet').href = S.bookmarklet;
+  const cap = S.caps;
+  const tool = (n, v, fix) => `<div class="tool"><span class="n">${n}</span><span class="v ${v ? '' : 'no'}">${esc(v || 'missing — ' + fix)}</span></div>`;
+  $('#toolList').innerHTML = tool('yt-dlp', cap.ytdlp, 'brew install yt-dlp') + tool('gallery-dl', cap.galleryDl, 'brew install gallery-dl')
+    + tool('ffmpeg', cap.ffmpeg && cap.ffmpeg.replace(/ Copyright.*/, ''), 'brew install ffmpeg') + tool('HAP', cap.hap ? 'encoder available' : '', 'brew install ffmpeg-full')
+    + tool('sips', cap.sips ? 'available' : '', 'part of macOS');
+  $('#paths').innerHTML = `Library: <code>${esc(c.libraryRoot)}</code><br>Inbox watches: <code>${esc((c.watchDirs || []).join(', '))}</code><br>Change these in <code>config.json</code> and restart.`;
+  $('#settingsDlg').returnValue = '';
+  $('#settingsDlg').showModal();
+}
+$('#settingsBtn').onclick = openSettings;
+$('#bookmarklet').onclick = e => { e.preventDefault(); toast('Drag this button to your bookmarks bar'); };
+function oscFromForm() {
+  const f = $('#settingsForm');
+  return { enabled: f.oscEnabled.checked, host: f.oscHost.value.trim(), port: +f.oscPort.value, address: f.oscAddress.value.trim() };
+}
+async function saveSettings() {
+  const f = $('#settingsForm');
+  S.config = { ...S.config, ...(await api('/api/config', { osc: oscFromForm(), cookiesFromBrowser: f.cookies.value })) };
+}
+$('#settingsDlg').addEventListener('close', () => { if ($('#settingsDlg').returnValue === 'save') saveSettings().then(() => toast('Settings saved', 'ok')).catch(fail); });
+$('#oscTest').onclick = async () => {
+  try { await saveSettings(); const { ok } = await api('/api/osc-test', {}); toast(ok ? `Test message sent to ${S.config.osc.host}:${S.config.osc.port}` : 'OSC is disabled', ok ? 'ok' : 'err'); }
+  catch (e) { fail(e); }
+};
+$('#recheck').onclick = async () => {
+  try { const r = await api('/api/recheck', {}); S.presets = r.presets; S.caps = r.caps; renderCaps(); openSettings(); toast('Tools re-checked', 'ok'); }
+  catch (e) { fail(e); }
+};
+$('#updYt').onclick = () => api('/api/update-ytdlp', {}).then(() => toast('Updating yt-dlp — see Jobs')).catch(fail);
+
+// ───────────── live updates ─────────────
+let es, wasDown = false;
+function connect() {
+  es = new EventSource('/api/events');
+  es.onopen = () => { $('.brand .dot').classList.remove('off'); if (wasDown) { wasDown = false; boot(); } };
+  es.onerror = () => { $('.brand .dot').classList.add('off'); wasDown = true; };
+  es.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'job') onJob(m.job);
+    else if (m.type === 'jobgone') { S.jobs.delete(m.id); $(`#jobs .job[data-id="${m.id}"]`)?.remove(); if (!S.jobs.size) renderJobs(); updateJobCount(); }
+    else if (m.type === 'inbox') { S.inbox = m.items; renderInbox(); }
+    else if (m.type === 'fs') {
+      refreshTreeSoon();
+      if (m.dirs.some(d => d === S.cur)) loadFilesSoon();
+    }
+  };
+}
+
+async function boot() {
+  try {
+    const st = await api('/api/state');
+    Object.assign(S, { tree: st.tree, inbox: st.inbox, presets: st.presets, caps: st.caps, config: st.config, bookmarklet: st.bookmarklet });
+    S.jobs = new Map(st.jobs.map(j => [j.id, j]));
+    if (!findNode(S.cur)) S.cur = '';
+    renderCaps(); renderJobs(); renderInbox();
+    navigate(S.cur);
+  } catch (e) {
+    $('#grid').innerHTML = `<div class="empty">Can't reach the server: ${esc(e.message)}. Is <code>node server.js</code> running?</div>`;
+  }
+}
+boot().then(connect);
