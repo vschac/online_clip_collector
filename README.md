@@ -10,7 +10,7 @@ No build step and no npm dependencies. `server.js` uses only Node built-ins and 
 node server.js
 ```
 
-You can also double-click **Clip Collector.command** in Finder. It opens `http://127.0.0.1:7777`. Add `--no-open` to skip opening the browser.
+It opens `http://127.0.0.1:7777` in your browser. Add `--no-open` to skip that.
 
 ## Requirements
 
