@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clip Collector</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='3' width='14' height='10' rx='2' fill='%237fd1b9'/><path d='M6 5.5v5l4.5-2.5z' fill='%23121314'/></svg>">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="dot"></span>Clip Collector</div>
+  <form id="grab" autocomplete="off">
+    <input id="url" type="text" spellcheck="false" placeholder="Paste a YouTube / Pinterest / direct link — or press ⌘V anywhere">
+    <select id="quality" title="What to download">
+      <option value="best">Best quality</option>
+      <option value="td1080">1080p H.264</option>
+      <option value="noaudio">Video only</option>
+      <option value="audio">Audio → WAV</option>
+    </select>
+    <select id="mode" title="How to fetch it">
+      <option value="auto">Auto</option>
+      <option value="images">Images (gallery-dl)</option>
+      <option value="direct">Direct file</option>
+    </select>
+    <span class="into">into <b id="destLabel">/</b></span>
+    <button type="submit" class="primary">Get</button>
+  </form>
+  <div id="caps"></div>
+  <button id="settingsBtn" class="icon" title="Settings (,)">⚙</button>
+</header>
+
+<main>
+  <aside id="left">
+    <div class="panel-h">Folders <button id="newFolder" class="icon sm" title="New folder in current (N)">＋</button></div>
+    <div id="tree"></div>
+    <div class="hint">Drag clips onto a folder, or select and press <kbd>1</kbd>–<kbd>9</kbd> to file into pinned folders.</div>
+  </aside>
+
+  <section id="center">
+    <div id="toolbar">
+      <div id="crumbs"></div>
+      <div class="spacer"></div>
+      <input id="filter" type="search" placeholder="Filter (/)" spellcheck="false">
+      <select id="kind">
+        <option value="">All</option>
+        <option value="video">Video</option>
+        <option value="image">Images</option>
+        <option value="audio">Audio</option>
+      </select>
+      <select id="sort">
+        <option value="mtime">Newest</option>
+        <option value="name">Name</option>
+        <option value="size">Size</option>
+        <option value="dur">Duration</option>
+      </select>
+      <input id="zoom" type="range" min="120" max="360" step="10" value="200" title="Thumbnail size">
+    </div>
+    <div id="grid" tabindex="0"></div>
+    <div id="dropHint">Drop files to copy them into <b></b></div>
+    <div id="selbar" hidden>
+      <span id="selCount"></span>
+      <button data-act="convert" title="C">Convert…</button>
+      <button data-act="move" title="M">Move…</button>
+      <button data-act="rename" title="Enter">Rename</button>
+      <button data-act="reveal" title="R">Reveal</button>
+      <button data-act="copy" title="⌘⇧C">Copy path</button>
+      <button data-act="td" title="T">Send to TD</button>
+      <button data-act="trash" class="danger" title="⌫">Trash</button>
+      <button data-act="clear" class="icon" title="Esc">✕</button>
+    </div>
+  </section>
+
+  <aside id="right">
+    <div class="panel-h">Jobs <span id="jobCount" class="muted"></span><button id="clearJobs" class="link">clear done</button></div>
+    <div id="jobs"><div class="empty">No jobs yet.</div></div>
+    <div class="panel-h">Inbox <span id="inboxCount" class="muted"></span><button id="fileAll" class="link" title="Move every inbox item into the current folder">file all here</button></div>
+    <div id="inbox"><div class="empty">Screen recordings on your Desktop show up here.</div></div>
+  </aside>
+</main>
+
+<div id="toasts"></div>
+<div id="menu" hidden></div>
+
+<dialog id="convertDlg">
+  <form method="dialog">
+    <h2>Convert <span id="convCount" class="muted"></span></h2>
+    <div id="presets"></div>
+    <div class="opts">
+      <label>Frame rate <select name="fps">
+        <option value="source">Source (forced constant)</option>
+        <option>24</option><option>25</option><option>30</option><option>50</option><option>60</option>
+      </select></label>
+      <label>Width <select name="width">
+        <option value="">Source</option>
+        <option>3840</option><option>1920</option><option>1280</option><option>960</option><option>640</option>
+      </select></label>
+      <label>Crop <select name="crop">
+        <option value="">None</option>
+        <option value="square">Center square</option>
+      </select></label>
+      <label class="check"><input type="checkbox" name="audio" checked> Keep audio</label>
+    </div>
+    <p class="note">Outputs are written next to each source as <code>name_preset.ext</code>. Originals are never touched. Every video preset forces constant frame rate (fixes macOS screen-recording stutter in TD).</p>
+    <div class="actions">
+      <button type="button" data-close>Cancel</button>
+      <button id="convGo" value="go" class="primary" disabled>Convert</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="promptDlg">
+  <form method="dialog">
+    <h2 id="promptTitle"></h2>
+    <input id="promptInput" type="text" spellcheck="false">
+    <div class="actions">
+      <button type="button" data-close>Cancel</button>
+      <button value="ok" class="primary">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="previewDlg">
+  <div id="previewBody"></div>
+</dialog>
+
+<dialog id="logDlg">
+  <form method="dialog">
+    <h2>Job log</h2>
+    <pre id="logBody"></pre>
+    <div class="actions"><button id="logCopy" type="button">Copy</button><button value="ok" class="primary">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="settingsDlg">
+  <form method="dialog" id="settingsForm">
+    <h2>Settings</h2>
+
+    <h3>Browser button</h3>
+    <p class="note">Drag this to your bookmarks bar. Click it on any YouTube or Pinterest page to send that page here. It goes to the last folder you downloaded into.</p>
+    <p><a id="bookmarklet" class="bm" href="#">＋ Clip Collector</a></p>
+
+    <h3>TouchDesigner (OSC)</h3>
+    <p class="note">When a download or conversion finishes, or you press <kbd>T</kbd>, an OSC message <code>address path folder kind</code> is sent. See <code>td/README.md</code> for the OSC In DAT callback.</p>
+    <div class="row">
+      <label class="check"><input type="checkbox" name="oscEnabled"> Enabled</label>
+      <label>Host <input name="oscHost" size="12"></label>
+      <label>Port <input name="oscPort" size="6" inputmode="numeric"></label>
+      <label>Address <input name="oscAddress" size="14"></label>
+      <button type="button" id="oscTest">Send test</button>
+    </div>
+
+    <h3>Logins</h3>
+    <p class="note">Some Pinterest pins and age-restricted YouTube videos need you to be signed in. Pick the browser you're signed in with; yt-dlp and gallery-dl will read its cookies.</p>
+    <div class="row">
+      <label>Cookies from <select name="cookies">
+        <option value="">Off</option>
+        <option>safari</option><option>chrome</option><option>firefox</option><option>brave</option><option>edge</option><option>vivaldi</option>
+      </select></label>
+    </div>
+
+    <h3>Tools</h3>
+    <div id="toolList"></div>
+    <div class="row">
+      <button type="button" id="recheck">Re-check tools</button>
+      <button type="button" id="updYt">Update yt-dlp</button>
+    </div>
+
+    <h3>Keyboard</h3>
+    <table class="keys">
+      <tr><td><kbd>⌘V</kbd></td><td>Queue a pasted link into the current folder (or paste an image)</td></tr>
+      <tr><td><kbd>1</kbd>–<kbd>9</kbd></td><td>Move selection to pinned folder</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>Preview</td></tr>
+      <tr><td><kbd>C</kbd> / <kbd>M</kbd> / <kbd>R</kbd> / <kbd>T</kbd></td><td>Convert / Move / Reveal in Finder / Send to TD</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>Rename</td></tr>
+      <tr><td><kbd>⌫</kbd></td><td>Move to Trash</td></tr>
+      <tr><td><kbd>⌘A</kbd> / <kbd>Esc</kbd></td><td>Select all / clear</td></tr>
+      <tr><td><kbd>←↑→↓</kbd></td><td>Move the selection</td></tr>
+      <tr><td><kbd>N</kbd> / <kbd>/</kbd></td><td>New folder / Filter</td></tr>
+    </table>
+    <p class="note" id="paths"></p>
+    <div class="actions"><button type="button" data-close>Close</button><button value="save" class="primary">Save</button></div>
+  </form>
+</dialog>
+</body>
+</html>
