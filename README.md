@@ -1,0 +1,64 @@
+# Clip Collector
+
+A local dashboard for gathering clips for TouchDesigner. Download from YouTube and Pinterest, collect screen recordings, file them into folders and convert them to TD-friendly formats, all from one page.
+
+No build step and no npm dependencies. `server.js` uses only Node built-ins and runs the CLI tools you already have: `yt-dlp`, `ffmpeg`/`ffprobe`, `gallery-dl` (optional) and macOS `sips`.
+
+## Start
+
+```bash
+node server.js
+```
+
+You can also double-click **Clip Collector.command** in Finder. It opens `http://127.0.0.1:7777`. Add `--no-open` to skip opening the browser.
+
+## Requirements
+
+| Tool | For | Install |
+|---|---|---|
+| Node 18+ | the server | — |
+| yt-dlp | YouTube, Pinterest video pins, most video sites | `brew install yt-dlp` |
+| ffmpeg / ffprobe | metadata, thumbnails, conversion | `brew install ffmpeg` |
+| gallery-dl | Pinterest boards and image pins *(optional)* | `brew install gallery-dl` |
+| ffmpeg-full | **HAP** encoding *(optional)* | `brew install ffmpeg-full` |
+
+Homebrew's regular `ffmpeg` can play HAP but can't encode it, because it is built without Snappy. `ffmpeg-full` is keg-only, so it installs next to your normal ffmpeg without replacing it, and Clip Collector finds it automatically at `/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg`. The tool chips in the top bar show what's missing.
+
+## How it works
+
+- **Get clips**
+  - Paste a link into the top bar, or press ⌘V anywhere on the page. It downloads into the folder you're looking at.
+  - Pick *1080p H.264* for a TD-friendly download, *Video only*, or *Audio → WAV*.
+  - Pinterest boards automatically go through gallery-dl.
+- **Browser button**: Settings → drag **＋ Clip Collector** to your bookmarks bar. Click it on any YouTube or Pinterest page to send that page to the folder you last had open.
+- **Inbox**: new `Screen Recording …` and `Screenshot …` files on your Desktop show up on the right. Click *File here*, or *File + convert*, or drag them onto a folder.
+- **Sort**
+  - Drag clips onto folders in the sidebar.
+  - Pin folders to keys 1–9 (⋯ menu on a folder), then select clips and press the number.
+  - Dropping files from Finder copies them in.
+- **Convert**: select clips and press **C**.
+  - Every video preset forces a constant frame rate, because macOS screen recordings are VFR and stutter in TD. HAP output is padded to a multiple of 4.
+  - Outputs are written next to the source as `name_preset.ext`. Originals are never touched.
+- **Auto-convert**: in a folder's ⋯ menu, choose a preset. Anything downloaded or filed into that folder converts on arrival. For example, a `hap/` folder can turn everything into HAP.
+- **Send to TD**: press **T**, or let finished jobs push automatically over OSC. See [td/README.md](td/README.md).
+- **Delete**: moves files to the macOS Trash. Nothing is hard-deleted.
+
+Keyboard shortcuts are listed in Settings (**,**).
+
+## Files
+
+```
+server.js        HTTP server, job queue, SSE progress, yt-dlp / gallery-dl / ffmpeg runners, OSC sender
+public/          index.html, app.js, style.css — the whole UI
+td/              OSC In DAT callback for TouchDesigner
+config.json      created on first run (library root, port, OSC target, tool paths, bookmarklet token)
+```
+
+The library lives at `~/Desktop/TD/clips` by default. You can change `libraryRoot` in `config.json`. Caches for thumbnails, preview proxies and the source-URL index are kept in `<library>/.clipdash/`.
+
+## Security
+
+- The server listens on `127.0.0.1` only.
+- It rejects requests whose `Host` isn't its own, which blocks DNS rebinding. It also rejects any cross-site request.
+- The one cross-site route, `/add`, is the bookmarklet, and it needs the random token stored in `config.json`.
+- Tools are always spawned with argument arrays, never through a shell. Every path is checked to stay inside the library or the watched inbox folders.
