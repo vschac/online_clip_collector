@@ -105,11 +105,11 @@ function renderTree() {
     const key = S.config.pinned.indexOf(n.rel);
     const auto = S.config.autoConvert[n.rel];
     out.push(`<div class="node${n.rel === S.cur ? ' cur' : ''}" data-rel="${esc(n.rel)}" style="--depth:${depth}">`
+      + (key >= 0 ? `<kbd class="key" title="Press ${key + 1} to open this folder, or to move selected clips here">${key + 1}</kbd>` : '')
       + `<span class="tw">${kids ? (open ? '▾' : '▸') : ''}</span>`
       + `<span class="nm">${esc(n.rel ? n.name : rootName)}</span>`
       + (auto ? `<span class="auto" title="Files filed here auto-convert to ${esc(presetLabel(auto))}">→${esc(presetLabel(auto))}</span>` : '')
-      + (key >= 0 ? `<span class="key" title="Press ${key + 1} to move selection here">${key + 1}</span>` : '')
-      + `<span class="ct">${n.count || ''}</span><button class="icon sm more" title="Folder options">⋯</button></div>`);
+      + `<span class="ct" title="${n.count} file${n.count === 1 ? '' : 's'} in this folder">${n.count || ''}</span><button class="icon sm more" title="Folder options">⋯</button></div>`);
     if (kids && open) n.children.forEach(c => walk(c, depth + 1));
   };
   walk(S.tree, 0);
@@ -138,8 +138,7 @@ function folderMenu(rel, x, y) {
   const auto = S.config.autoConvert[rel] || '';
   const items = [
     { label: 'New subfolder…', k: 'N', act: () => newFolder(rel) },
-    key >= 0 ? { label: `Unpin from key ${key + 1}`, act: () => setPinned(S.config.pinned.filter(r => r !== rel)) }
-      : { label: S.config.pinned.length >= 9 ? 'Pin to key (all 9 used)' : `Pin to key ${S.config.pinned.length + 1}`, dis: S.config.pinned.length >= 9, act: () => setPinned([...S.config.pinned, rel]) },
+    { label: key >= 0 ? 'Change hotkey…' : 'Assign hotkey…', k: key >= 0 ? String(key + 1) : '', act: () => keyMenu(rel, x, y) },
     { label: 'Reveal in Finder', act: () => api('/api/reveal-folder', { rel }) },
     { label: 'Send folder path to TD', act: () => api('/api/td', { rel }).then(() => toast('Sent to TD', 'ok')) },
     { label: 'Copy folder path', act: () => copyText(S.config.libraryRoot + (rel ? '/' + rel : '')) },
@@ -150,7 +149,17 @@ function folderMenu(rel, x, y) {
   showMenu(items, x, y);
 }
 
-async function setPinned(pinned) { S.config = { ...S.config, ...(await api('/api/config', { pinned })) }; renderTree(); }
+function keyMenu(rel, x, y) {
+  const cur = S.config.pinned.indexOf(rel);
+  const items = [{ lbl: `Hotkey for ${folderLabel(rel)}` }];
+  for (let i = 0; i < 9; i++) {
+    const owner = S.config.pinned[i];
+    items.push({ label: owner == null ? '(free)' : owner === rel ? folderLabel(owner) : `${folderLabel(owner)} — replace`, k: String(i + 1), on: i === cur, act: () => assignKey(rel, i + 1) });
+  }
+  if (cur >= 0) items.push('sep', { label: 'Remove hotkey', act: () => assignKey(rel, 0) });
+  showMenu(items, x, y);
+}
+async function assignKey(rel, key) { S.config = { ...S.config, ...(await api('/api/config', { assignKey: { rel, key } })) }; renderTree(); }
 async function setAuto(rel, preset) {
   S.config = { ...S.config, ...(await api('/api/config', { autoConvert: { [rel]: preset } })) };
   renderTree();
@@ -171,7 +180,6 @@ async function renameFolder(rel) {
   const { ref } = await api('/api/rename', { ref: 'lib:' + rel, name });
   const nrel = ref.slice(4);
   const fix = r => r === rel || r.startsWith(rel + '/') ? nrel + r.slice(rel.length) : r;
-  if (S.config.pinned.some(r => fix(r) !== r)) await setPinned(S.config.pinned.map(fix));
   if (S.cur === rel || S.cur.startsWith(rel + '/')) S.cur = fix(S.cur);
   await refreshTree(); navigate(S.cur);
 }
@@ -179,12 +187,18 @@ async function trashFolder(rel) {
   const n = findNode(rel);
   if (!confirm(`Move folder "${rel}"${n && n.count ? ` and its ${n.count} file(s)` : ''} to the Trash?`)) return;
   await api('/api/trash-folder', { rel });
-  if (S.config.pinned.includes(rel)) await setPinned(S.config.pinned.filter(r => r !== rel));
   if (S.cur === rel || S.cur.startsWith(rel + '/')) S.cur = rel.split('/').slice(0, -1).join('/');
   await refreshTree(); navigate(S.cur);
 }
 
-async function refreshTree() { S.tree = await api('/api/tree'); if (!findNode(S.cur)) S.cur = ''; renderTree(); }
+async function refreshTree() {
+  const { tree, pinned } = await api('/api/tree');
+  const was = S.config.pinned;
+  S.tree = tree; S.config.pinned = pinned;
+  pinned.forEach((rel, i) => { if (rel != null && was[i] == null && !was.includes(rel)) toast(`${folderLabel(rel)} got hotkey ${i + 1}`, 'ok'); });
+  if (!findNode(S.cur)) S.cur = '';
+  renderTree();
+}
 const refreshTreeSoon = debounce(() => refreshTree().catch(() => {}), 250);
 
 const rememberFolder = debounce(rel => api('/api/config', { lastFolder: rel }).catch(() => {}), 600);
@@ -781,8 +795,8 @@ document.addEventListener('keydown', e => {
   if (mod || e.altKey) return;
   if (/^[1-9]$/.test(k)) {
     const rel = S.config.pinned[+k - 1];
-    if (rel == null) return run(() => toast(`No folder pinned to ${k} — use ⋯ on a folder to pin it`));
-    return run(() => S.sel.size && moveTo([...S.sel], rel));
+    if (rel == null) return run(() => toast(`No folder on hotkey ${k}. Use ⋯ → Assign hotkey on a folder`));
+    return run(() => S.sel.size ? moveTo([...S.sel], rel) : navigate(rel));
   }
   switch (k) {
     case 'Escape': return run(() => { S.sel.clear(); updateSelUI(); });

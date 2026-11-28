@@ -34,7 +34,7 @@ Homebrew's regular `ffmpeg` can play HAP but can't encode it, because it is buil
 - **Inbox**: new `Screen Recording …` and `Screenshot …` files on your Desktop show up on the right. Click *File here*, or *File + convert*, or drag them onto a folder.
 - **Sort**
   - Drag clips onto folders in the sidebar.
-  - Pin folders to keys 1–9 (⋯ menu on a folder), then select clips and press the number.
+  - Your first 9 top-level folders get hotkeys 1–9 automatically, shown as a keycap left of the folder name. Press the key to open that folder, or select clips first to move them there. Once all 9 are taken, newer folders get no key until you assign one from the folder's ⋯ menu.
   - Dropping files from Finder copies them in.
 - **Convert**: select clips and press **C**.
   - Every video preset forces a constant frame rate, because macOS screen recordings are VFR and stutter in TD. HAP output is padded to a multiple of 4.

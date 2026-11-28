@@ -68,14 +68,15 @@ aside { background: var(--panel); display: flex; flex-direction: column; min-hei
 
 /* ── folder tree ── */
 #tree { overflow: auto; flex: 1; padding-bottom: 8px; }
-.node { display: flex; align-items: center; gap: 4px; padding: 3px 8px 3px calc(8px + var(--depth) * 14px); cursor: pointer; border-left: 2px solid transparent; position: relative; }
+.node { display: flex; align-items: center; gap: 4px; padding: 3px 8px 3px calc(28px + var(--depth) * 14px); cursor: pointer; border-left: 2px solid transparent; position: relative; }
 .node:hover { background: var(--panel-2); }
 .node.cur { background: var(--accent-soft); border-left-color: var(--accent); }
 .node.drop { background: rgba(127, 209, 185, .28); outline: 1px dashed var(--accent); outline-offset: -1px; }
 .node .tw { width: 12px; color: var(--dim); font-size: 9px; text-align: center; flex: none; }
 .node .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node .ct { color: var(--dim); font: 10px var(--mono); }
-.node .key { font: 600 9px var(--mono); color: var(--accent-ink); background: var(--accent); border-radius: 3px; padding: 0 4px; }
+/* Hotkey keycap sits in a fixed left gutter, apart from the file count on the right. */
+.node .key { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); min-width: 16px; text-align: center; }
 .node .auto { font: 9px var(--mono); color: var(--hap); border: 1px solid rgba(111, 183, 255, .4); border-radius: 3px; padding: 0 3px; }
 .node .more { visibility: hidden; padding: 0 4px; line-height: 14px; }
 .node:hover .more { visibility: visible; }

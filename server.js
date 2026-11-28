@@ -33,7 +33,8 @@ const DEFAULTS = {
   osc: { enabled: true, host: '127.0.0.1', port: 7000, address: '/clipdash/new' },
   bin: { ytdlp: 'yt-dlp', galleryDl: 'gallery-dl', ffmpeg: 'ffmpeg', ffmpegHap: '', ffprobe: 'ffprobe', sips: '/usr/bin/sips' },
   cookiesFromBrowser: '',
-  pinned: [],
+  pinned: [],      // 9 hotkey slots: folder rel or null
+  keysSeen: null,   // top-level folders already offered a hotkey (null = never synced)
   autoConvert: {},
   lastFolder: '',
   token: '',
@@ -51,6 +52,7 @@ function loadConfig() {
   return c;
 }
 const cfg = loadConfig();
+cfg.pinned = Array.from({ length: 9 }, (_, i) => typeof cfg.pinned[i] === 'string' ? cfg.pinned[i] : null);
 function saveConfig() { fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + '\n'); }
 saveConfig();
 
@@ -686,6 +688,36 @@ async function buildTree(abs = LIB, rel = '') {
   return node;
 }
 
+// Hotkeys 1–9: new top-level folders take the next free slot. Once all 9 are
+// taken, newer folders get no key until one is assigned by hand.
+function syncKeys(tree) {
+  const all = new Set();
+  (function walk(n) { all.add(n.rel); n.children.forEach(walk); })(tree);
+  const before = JSON.stringify([cfg.pinned, cfg.keysSeen]);
+  cfg.pinned = cfg.pinned.map(r => r != null && all.has(r) ? r : null);
+  const seen = new Set((cfg.keysSeen || []).filter(r => all.has(r)));
+  for (const { rel } of tree.children) {
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    const free = cfg.pinned.indexOf(null);
+    if (!cfg.pinned.includes(rel) && free >= 0) cfg.pinned[free] = rel;
+  }
+  cfg.keysSeen = [...seen];
+  if (JSON.stringify([cfg.pinned, cfg.keysSeen]) !== before) saveConfig();
+  return tree;
+}
+const treeWithKeys = async () => syncKeys(await buildTree());
+
+// Keep hotkeys, auto-convert and last-folder settings attached to a renamed folder.
+function remapFolder(from, to) {
+  const fix = r => r != null && (r === from || r.startsWith(from + '/')) ? to + r.slice(from.length) : r;
+  cfg.pinned = cfg.pinned.map(fix);
+  if (cfg.keysSeen) cfg.keysSeen = cfg.keysSeen.map(fix);
+  cfg.autoConvert = Object.fromEntries(Object.entries(cfg.autoConvert).map(([k, v]) => [fix(k), v]));
+  cfg.lastFolder = fix(cfg.lastFolder);
+  saveConfig();
+}
+
 async function listFiles(rel) {
   const dir = libPath(rel);
   const ents = await fsp.readdir(dir, { withFileTypes: true });
@@ -792,7 +824,7 @@ function publicConfig() {
 
 async function state() {
   return {
-    tree: await buildTree(), inbox: await listInbox(), jobs: [...jobs.values()].map(jobPublic),
+    tree: await treeWithKeys(), inbox: await listInbox(), jobs: [...jobs.values()].map(jobPublic),
     presets: presetList(),
     caps: capsPublic(),
     config: publicConfig(),
@@ -803,7 +835,7 @@ async function state() {
 const routes = {
   'GET /api/state': async () => state(),
   'GET /api/files': async (q) => ({ dir: q.get('dir') || '', files: await listFiles(q.get('dir') || '') }),
-  'GET /api/tree': async () => buildTree(),
+  'GET /api/tree': async () => ({ tree: await treeWithKeys(), pinned: cfg.pinned }),
   'GET /api/inbox': async () => listInbox(),
   'GET /api/job-log': async (q) => { const j = jobs.get(+q.get('id')); if (!j) throw new HttpError(404, 'no job'); return { log: j.log }; },
 
@@ -833,7 +865,9 @@ const routes = {
     const target = path.join(path.dirname(abs), safeName(b.name));
     if (target === abs) return { ref: b.ref };
     if (await exists(target)) throw bad('a file with that name exists');
+    const isDir = (await fsp.stat(abs)).isDirectory();
     await fsp.rename(abs, target); rekey(abs, target); emitInbox();
+    if (isDir && within(LIB, target)) remapFolder(relOf(abs), relOf(target));
     return { ref: absToRef(target) };
   },
   'POST /api/mkdir': async (_q, b) => {
@@ -889,7 +923,12 @@ const routes = {
       if (v && !/^(chrome|chromium|brave|edge|firefox|opera|safari|vivaldi|whale)(:[\w .-]+)?$/.test(v)) throw bad('unknown browser');
       cfg.cookiesFromBrowser = v;
     }
-    if (Array.isArray(b.pinned)) cfg.pinned = [...new Set(b.pinned.map(String))].slice(0, 9).filter(r => { try { libPath(r); return true; } catch { return false; } });
+    if (b.assignKey) {
+      const { rel, key } = b.assignKey;
+      libPath(String(rel));
+      cfg.pinned = cfg.pinned.map(r => r === rel ? null : r);
+      if (key) { if (!(key >= 1 && key <= 9)) throw bad('key must be 1–9'); cfg.pinned[key - 1] = String(rel); }
+    }
     if (typeof b.lastFolder === 'string') { libPath(b.lastFolder); cfg.lastFolder = b.lastFolder; }
     if (b.autoConvert && typeof b.autoConvert === 'object') {
       for (const [k, v] of Object.entries(b.autoConvert)) { if (!v) delete cfg.autoConvert[k]; else if (PRESETS[v]) cfg.autoConvert[k] = v; }
