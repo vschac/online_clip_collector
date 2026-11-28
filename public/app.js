@@ -410,8 +410,21 @@ document.addEventListener('dragstart', e => {
   e.dataTransfer.setData(DRAG_T, JSON.stringify(refs));
   e.dataTransfer.setData('text/plain', refs.map(r => fileByRef(r)?.path).filter(Boolean).join('\n'));
   e.dataTransfer.effectAllowed = 'copyMove';
+  setDragGhost(e, card, refs);
   endHover();
 });
+// A small chip (thumbnail + name or count) instead of the browser's full-size card snapshot.
+function setDragGhost(e, card, refs) {
+  const g = document.createElement('div');
+  g.className = 'drag-ghost';
+  const img = $('img', card);
+  if (img?.complete && img.naturalWidth) g.append(Object.assign(img.cloneNode(), { className: '', loading: 'eager' }));
+  const label = refs.length > 1 ? `${refs.length} clips` : (fileByRef(refs[0])?.name || $('.nm2', card)?.textContent || 'clip');
+  g.append(Object.assign(document.createElement('span'), { textContent: label }));
+  document.body.append(g);
+  e.dataTransfer.setDragImage(g, 14, 14);
+  setTimeout(() => g.remove());
+}
 const isInternal = e => e.dataTransfer.types.includes(DRAG_T);
 const isFiles = e => e.dataTransfer.types.includes('Files');
 tree.addEventListener('dragover', e => {
