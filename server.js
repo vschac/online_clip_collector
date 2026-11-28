@@ -295,11 +295,15 @@ async function getThumb(abs) {
     if (SIPS_EXT.has(ext) && caps.sips) {
       r = await run(cfg.bin.sips, ['-Z', '480', '-s', 'format', 'jpeg', abs, '--out', out]);
     } else if (meta.kind === 'video' || meta.kind === 'image') {
-      const t = meta.dur > 1 ? Math.min(meta.dur * 0.1, 10) : 0;
-      r = await run(cfg.bin.ffmpeg, ['-v', 'error', '-y', '-ss', String(t), '-i', abs, '-frames:v', '1',
+      // Seeking a single still image (even to 0) can drop its only frame, so only seek real videos.
+      const t = meta.kind === 'video' && meta.dur > 1 ? Math.min(meta.dur * 0.1, 10) : 0;
+      r = await run(cfg.bin.ffmpeg, ['-v', 'error', '-y', ...(t ? ['-ss', String(t)] : []), '-i', abs, '-frames:v', '1',
         '-vf', "scale='min(480,iw)':-2", '-q:v', '5', out], { timeout: 30000 });
     } else throw new HttpError(404, 'no thumbnail');
-    if (!r.ok || !(await exists(out))) throw new HttpError(500, 'thumbnail failed');
+    if (!r.ok || !(await exists(out))) {
+      console.warn(`thumbnail failed for ${abs}: ${(r.stderr || "").trim().split("\n").pop()}`);
+      throw new HttpError(500, 'thumbnail failed');
+    }
     return out;
   }));
 }
