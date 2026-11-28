@@ -1,4 +1,5 @@
 // Clip Collector — frontend. Vanilla JS, no build step.
+import { GLOSSARY } from './glossary.js';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -607,7 +608,8 @@ function openPreview(ref) {
   const stage = f.kind === 'video' ? `<video src="${f.playable ? media(f) : proxy(f)}" controls autoplay loop muted playsinline></video>`
     : f.kind === 'image' ? `<img src="${browserImg ? media(f) : thumb(f)}" alt="">`
     : f.kind === 'audio' ? `<audio src="${media(f)}" controls autoplay></audio>` : '<span class="ph">no preview</span>';
-  const row = (k, v) => v ? `<dt>${k}</dt><dd>${v}</dd>` : '';
+  const GLOSS_ROW = { Codec: 'codec', 'Frame rate': 'fps', 'Pixel fmt': 'pixfmt', Alpha: 'alpha', Audio: 'mute' };
+  const row = (k, v) => v ? `<dt>${GLOSS_ROW[k] ? `<a data-gloss="${GLOSS_ROW[k]}" title="What is this?">${k}</a>` : k}</dt><dd>${v}</dd>` : '';
   $('#previewBody').innerHTML = `<div class="stage">${stage}</div><div class="side">
     <h2>${esc(f.name)}</h2>
     <dl>
@@ -826,6 +828,7 @@ document.addEventListener('keydown', e => {
     case 't': return run(sendTD);
     case 'n': return run(() => newFolder(S.cur));
     case '/': return run(() => $('#filter').focus());
+    case '?': return run(() => openGlossary());
     case ',': return run(openSettings);
   }
 });
@@ -914,6 +917,53 @@ $('#recheck').onclick = async () => {
   catch (e) { fail(e); }
 };
 $('#updYt').onclick = () => api('/api/update-ytdlp', {}).then(() => toast('Updating yt-dlp — see Jobs')).catch(fail);
+
+// ───────────── glossary ─────────────
+const glossLink = html => html.replace(/\[\[([\w-]+)\|([^\]]+)\]\]/g, '<a data-term="$1">$2</a>');
+const glossText = html => html.replace(/\[\[[\w-]+\|([^\]]+)\]\]/g, '$1').replace(/<[^>]+>/g, '');
+let glossBuilt = false;
+function buildGlossary() {
+  if (glossBuilt) return;
+  glossBuilt = true;
+  $('#glossNav').innerHTML = GLOSSARY.map(s => `<a href="#gs-${s.id}" data-sec="${s.id}">${esc(s.title)}</a>`).join('');
+  $('#glossList').innerHTML = GLOSSARY.map(s => `<section id="gs-${s.id}" data-sec="${s.id}"><h3>${esc(s.title)}</h3><dl>`
+    + s.items.map(it => `<div class="gt" id="g-${it.id}" data-search="${esc((it.t + ' ' + (it.aka || '') + ' ' + glossText(it.d)).toLowerCase())}"><dt>${esc(it.t)}</dt><dd>${glossLink(it.d)}</dd></div>`).join('')
+    + '</dl></section>').join('') + '<div class="none" hidden>No matching terms.</div>';
+}
+function filterGlossary(q) {
+  q = q.trim().toLowerCase();
+  let any = false;
+  for (const sec of $$('#glossList section')) {
+    let n = 0;
+    for (const t of $$('.gt', sec)) { const hit = !q || t.dataset.search.includes(q); t.hidden = !hit; n += hit; }
+    sec.hidden = !n; any ||= !!n;
+    $(`#glossNav a[data-sec="${sec.dataset.sec}"]`).classList.toggle('empty', !n);
+  }
+  $('#glossList .none').hidden = any;
+}
+// Open the glossary, optionally scrolled to a term ("hap") or a section ("presets").
+function openGlossary(id) {
+  buildGlossary();
+  const dlg = $('#glossDlg');
+  if (!dlg.open) { $('#glossSearch').value = ''; filterGlossary(''); dlg.showModal(); }
+  if (!id) { $('#glossList').scrollTop = 0; return $('#glossSearch').focus(); }
+  const el = $(`#g-${id}`) || $(`#gs-${id}`);
+  if (!el) return;
+  if (el.hidden || el.closest('section').hidden) { $('#glossSearch').value = ''; filterGlossary(''); }
+  glossScrollTo(el);
+  if (el.classList.contains('gt')) { el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200); }
+}
+// Sections scroll to their heading; terms land just below the sticky section heading.
+function glossScrollTo(el) { $('#glossList').scrollTop = el.offsetTop - (el.tagName === 'SECTION' ? 0 : 40); }
+$('#glossBtn').onclick = () => openGlossary();
+$('#glossSearch').addEventListener('input', e => filterGlossary(e.target.value));
+$('#glossNav').addEventListener('click', e => {
+  const a = e.target.closest('a[data-sec]'); if (!a) return;
+  e.preventDefault(); glossScrollTo($(`#gs-${a.dataset.sec}`));
+});
+$('#glossList').addEventListener('click', e => { const a = e.target.closest('a[data-term]'); if (a) openGlossary(a.dataset.term); });
+// Any element with data-gloss="<id>" anywhere in the app opens the glossary there.
+document.addEventListener('click', e => { const g = e.target.closest('[data-gloss]'); if (g) { e.preventDefault(); openGlossary(g.dataset.gloss); } });
 
 // ───────────── live updates ─────────────
 let es, wasDown = false;

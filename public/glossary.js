@@ -1,0 +1,112 @@
+// Glossary shown in the "?" dialog. Plain data: edit freely.
+// Definitions are trusted HTML. [[id|text]] links to another entry.
+
+export const GLOSSARY = [
+  {
+    id: 'badges', title: 'Tags on clips',
+    items: [
+      { id: 'codec', t: 'Codec tag', aka: 'H.264 H.265 HAP ProRes mjpeg vp9 av1 png', d: 'The first tag on a card: how the picture is compressed, as reported by [[ffprobe|ffprobe]]. Common ones: [[h264|H.264]], [[h265|H.265]], [[hap|HAP]], [[prores|ProRes]], [[vp9|VP9]], [[av1|AV1]]. <code>mjpeg</code> is how ffprobe names a JPEG image, and <code>png</code> a PNG. HAP tags are highlighted because they play best in TouchDesigner.' },
+      { id: 'resolution', t: 'Resolution (e.g. 1920×1080)', aka: 'size width height dimensions', d: 'Width × height in pixels. 1920×1080 is "1080p", 3840×2160 is "4K". Bigger means sharper but heavier to play and store.' },
+      { id: 'fps', t: 'Frame rate (e.g. 30fps, 29.97fps)', aka: 'fps frames per second', d: 'How many pictures per second the clip shows. 24 is film, 25/50 is European video, 30/60 is typical screen and phone footage. Odd numbers like 29.97 and 23.976 are broadcast-era variants of 30 and 24.' },
+      { id: 'vfr', t: 'VFR', aka: 'variable frame rate', d: 'Variable frame rate: frames are not evenly spaced in time. macOS screen recordings do this because they only save a frame when something on screen changes. TouchDesigner expects evenly spaced frames ([[cfr|CFR]]), so VFR clips can stutter or drift. Converting with any video preset fixes it.' },
+      { id: 'mute', t: 'mute', aka: 'no audio', d: 'The video has no audio track. Just information: screen recordings and "Video only" downloads are usually mute.' },
+      { id: 'alpha', t: 'α (alpha)', aka: 'transparency alpha channel', d: 'The clip has an alpha channel: a fourth channel that stores transparency, so parts of the picture can be see-through when composited in TD. Only some formats can carry it: [[hap_alpha|HAP Alpha]], [[prores4444|ProRes 4444]], [[png_seq|PNG]], [[exr_seq|EXR]].' },
+      { id: 'source', t: 'Source tag (youtube, pinterest…)', aka: 'host url', d: 'Where the clip was downloaded from. Hover it for the full link, or open the clip preview (Space) to click it.' },
+      { id: 'duration', t: 'Duration and file size', d: 'Bottom-right of the thumbnail is the length (minutes:seconds); the last tag is the size on disk.' },
+      { id: 'nopreview', t: 'no preview / building preview…', aka: 'proxy', d: 'Browsers can only play some codecs (H.264, H.265, VP9, AV1). For HAP or ProRes the app makes a small H.264 [[proxy|proxy]] the first time you hover, so you can scrub it. "no preview" means a thumbnail could not be made.' },
+    ],
+  },
+  {
+    id: 'basics', title: 'Video basics',
+    items: [
+      { id: 'container', t: 'Container vs codec', aka: 'mov mp4 mkv webm m4v extension format', d: 'The file extension (<code>.mov</code>, <code>.mp4</code>, <code>.mkv</code>) is the <b>container</b>: a box that holds video, audio and metadata. The <b>codec</b> is how the pictures inside are compressed. A <code>.mov</code> can hold H.264, ProRes or HAP, so the extension alone does not tell you how well a clip will play. Look at the [[codec|codec tag]].' },
+      { id: 'cfr', t: 'CFR (constant frame rate)', aka: 'constant frame rate', d: 'Every frame lasts exactly the same time. This is what TouchDesigner and editing apps expect. Every video preset here outputs CFR, which is how [[vfr|VFR]] clips get fixed.' },
+      { id: 'keyframes', t: 'Keyframes, intra-frame and long-GOP', aka: 'gop i-frame scrubbing seek reverse', d: '<b>Long-GOP</b> codecs ([[h264|H.264]], [[h265|H.265]], VP9, AV1) store a full picture (a keyframe) only every second or so, and the frames in between as small changes. That makes files small, but jumping to a frame or playing backwards means decoding from the last keyframe, so scrubbing feels sluggish. <b>Intra-frame</b> codecs ([[hap|HAP]], [[prores|ProRes]], image sequences) store every frame whole, so any frame is instantly available.' },
+      { id: 'lossy', t: 'Lossy vs lossless', d: '<b>Lossy</b> formats throw away detail you are unlikely to notice to save space (H.264, JPG, HAP). <b>Lossless</b> formats keep every pixel exactly (PNG, EXR with zip compression). Converting a lossy clip to a lossless format does not bring lost detail back; it only stops further loss.' },
+      { id: 'bitdepth', t: 'Bit depth (8-bit, 10-bit, float)', aka: '8bit 10bit 16bit 32bit float hdr banding', d: 'How many shades each colour channel can have. 8-bit has 256 per channel and can show banding in smooth gradients; 10-bit has 1024. Float ([[exr_seq|EXR]]) can store values brighter than white, which matters for HDR and compositing.' },
+      { id: 'pixfmt', t: 'Pixel format (yuv420p, yuva444p10le…)', aka: 'pix_fmt pixel fmt yuv rgb rgba yuvj', d: 'How each pixel is stored, shown in the clip preview. Read it in parts: <code>yuv</code> stores brightness plus two colour-difference channels (<code>rgb</code> stores red/green/blue); <code>a</code> means there is [[alpha|alpha]]; <code>420</code> / <code>422</code> / <code>444</code> is the [[chroma|chroma subsampling]]; <code>10le</code> means [[bitdepth|10-bit]]. <code>yuvj</code> is the full-range variant JPEGs use.' },
+      { id: 'chroma', t: 'Chroma subsampling (4:2:0, 4:2:2, 4:4:4)', aka: '420 422 444 colour color resolution', d: 'Eyes notice brightness detail more than colour detail, so many codecs store colour at lower resolution. 4:4:4 keeps full colour; 4:2:2 halves it horizontally; 4:2:0 quarters it. 4:2:0 (most web video) can make thin coloured edges and keyed mattes look soft.' },
+      { id: 'mult4', t: 'Padding to even sizes / multiples of 4', aka: 'pad padding odd width height black border', d: 'Encoders need certain sizes: H.264, H.265 and ProRes need even width and height; [[hap|HAP]] needs multiples of 4 because it compresses the picture in 4×4 blocks. When a clip does not fit, the app adds 1–3 black pixels on the right/bottom instead of stretching it.' },
+      { id: 'gpu', t: 'GPU vs CPU decoding', aka: 'graphics card', d: 'Decoding is turning the compressed file back into pictures. [[hap|HAP]] is decoded on the graphics card, which is very fast and leaves the CPU free for the rest of your network; most other codecs are decoded on the CPU, so several large clips at once can drop frames.' },
+      { id: 'videotoolbox', t: 'Hardware encoding (VideoToolbox)', aka: 'videotoolbox apple silicon media engine', d: 'Apple Silicon Macs have dedicated video chips. The ProRes 422 HQ, H.264 and H.265 presets use them through VideoToolbox, so they convert much faster than software encoding.' },
+      { id: 'bitrate', t: 'Bitrate', aka: 'mbps data rate quality', d: 'How much data per second of video, which decides file size. Lower bitrate means smaller files and more visible compression artefacts (blockiness, smeared detail).' },
+    ],
+  },
+  {
+    id: 'presets', title: 'Convert formats (presets)',
+    items: [
+      { id: 'hap', t: 'HAP', aka: 'hap1 dxt1', d: 'A codec made for live visuals. Frames are stored as GPU textures, so TouchDesigner can play, scrub and reverse many layers smoothly ([[gpu|GPU decoding]]). Files are large (roughly 1 GB per 20 seconds of 3K video) and lossy; no alpha. The best default for clips you will perform with. Needs [[ffmpeg_full|ffmpeg-full]].' },
+      { id: 'hap_alpha', t: 'HAP Alpha', aka: 'hap5 dxt5 transparency', d: '[[hap|HAP]] plus an [[alpha|alpha channel]] for transparency. About twice the size of plain HAP.' },
+      { id: 'hap_q', t: 'HAP Q', aka: 'hapy quality', d: 'Higher-quality [[hap|HAP]] with less banding in gradients and smoother colour, at about twice the size. Use it when plain HAP looks blocky.' },
+      { id: 'prores', t: 'ProRes 422 HQ', aka: 'prores apple', d: 'Apple\'s editing codec: high quality, 10-bit, [[keyframes|intra-frame]], hardware-encoded. Plays and scrubs well, but decodes on the CPU. Good for footage you will edit or keep as a master copy.' },
+      { id: 'prores4444', t: 'ProRes 4444', aka: 'prores alpha 4444', d: 'ProRes with full colour ([[chroma|4:4:4]]) and an [[alpha|alpha channel]]. Larger and slower to encode (software). Use it for footage with transparency you want to edit.' },
+      { id: 'h264', t: 'H.264 MP4', aka: 'avc h264 x264 mp4', d: 'The universal web codec: small files that play everywhere. It is [[keyframes|long-GOP]], so scrubbing and reverse playback in TD are poor. Fine for straight playback, sharing and archiving.' },
+      { id: 'h265', t: 'H.265 MP4', aka: 'hevc h265', d: 'The successor to [[h264|H.264]]: similar quality at a smaller size, but heavier to decode, and it scrubs just as poorly in TD.' },
+      { id: 'png_seq', t: 'PNG sequence', aka: 'image sequence frames png', d: 'A folder of numbered PNG images, one per frame. [[lossy|Lossless]] and keeps [[alpha|alpha]], but large. Handy for frame-by-frame work or instancing; TD can play a folder of frames as a movie.' },
+      { id: 'jpg_seq', t: 'JPG sequence', aka: 'image sequence frames jpeg', d: 'Numbered JPG frames: small but [[lossy|lossy]] and no alpha.' },
+      { id: 'exr_seq', t: 'EXR sequence', aka: 'openexr float hdr frames', d: 'Numbered OpenEXR frames with floating-point pixels ([[bitdepth|float]]), the usual format for HDR and compositing. Very large. Converting an ordinary 8-bit clip to EXR does not add detail.' },
+      { id: 'wav', t: 'Audio → WAV', aka: 'wav pcm audio extract', d: 'Pulls the audio out as an uncompressed WAV file, the most reliable format for TD\'s Audio File In CHOP.' },
+      { id: 'img_convert', t: 'Image → PNG / Image → JPG', aka: 'webp heic avif still', d: 'Converts a still image. Useful for formats TD may not read, such as WebP, HEIC (iPhone photos) and AVIF.' },
+      { id: 'notchlc', t: 'NotchLC (not offered)', aka: 'notch', d: 'A GPU codec like [[hap|HAP]] with higher quality. It can only be encoded by TouchDesigner or Notch itself (Movie File Out TOP), so this app cannot make it.' },
+    ],
+  },
+  {
+    id: 'options', title: 'Convert options',
+    items: [
+      { id: 'opt_fps', t: 'Frame rate: Source (forced constant)', aka: 'fps option', d: 'Keeps the clip\'s frame rate but makes it [[cfr|constant]]. For [[vfr|VFR]] clips it picks the nearest standard rate (23.976, 24, 25, 29.97, 30, 50, 59.94 or 60). Choosing a number instead drops or repeats frames to reach that rate.' },
+      { id: 'opt_width', t: 'Width', aka: 'scale resize downscale', d: 'Scales the clip to that width, keeping its shape. Smaller clips play lighter and make much smaller [[hap|HAP]] files. "Source" keeps the original size.' },
+      { id: 'opt_crop', t: 'Crop: Center square', aka: 'square', d: 'Cuts the largest square out of the middle of the frame. Useful for square textures, instancing and tiling.' },
+      { id: 'opt_audio', t: 'Keep audio', d: 'Includes the audio track: uncompressed (PCM) in .mov presets, AAC in .mp4 presets. Untick it for silent visuals and slightly smaller files.' },
+      { id: 'opt_naming', t: 'Output names (name_preset.ext)', d: 'Converted files are written next to the original with the preset added to the name, e.g. <code>faces_hap.mov</code>. Originals are never changed.' },
+    ],
+  },
+  {
+    id: 'download', title: 'Downloading',
+    items: [
+      { id: 'q_best', t: 'Best quality', d: 'The highest resolution and frame rate available, preferring H.264 video and AAC audio in an MP4 when the site offers them. Some sites only offer [[vp9|VP9]] or [[av1|AV1]] at the top resolutions.' },
+      { id: 'q_1080', t: '1080p H.264', d: 'At most 1920×1080, H.264 in MP4. Quick to download and plays everywhere.' },
+      { id: 'q_noaudio', t: 'Video only', d: 'Downloads just the picture, no audio track.' },
+      { id: 'q_audio', t: 'Audio → WAV', d: 'Downloads just the sound and saves it as WAV.' },
+      { id: 'm_auto', t: 'Mode: Auto', d: 'Picks the right tool from the link: [[ytdlp|yt-dlp]] for videos, [[gallerydl|gallery-dl]] for Pinterest boards and image pins, a plain download for direct file links.' },
+      { id: 'm_images', t: 'Mode: Images (gallery-dl)', d: 'Forces [[gallerydl|gallery-dl]], which grabs every image (and video) on a board or gallery page.' },
+      { id: 'm_direct', t: 'Mode: Direct file', d: 'Downloads the link as-is. Use it for links that point straight at a file, like <code>…/clip.mp4</code>.' },
+      { id: 'vp9', t: 'VP9', aka: 'webm google', d: 'Google\'s web codec, common on YouTube. Long-GOP like H.264. Convert it before using it in TD.' },
+      { id: 'av1', t: 'AV1', aka: 'av01', d: 'A newer, very efficient web codec used by YouTube. Many Macs and apps cannot decode it smoothly, so convert it to [[hap|HAP]] or [[prores|ProRes]] for TD.' },
+      { id: 'aac', t: 'AAC / Opus / m4a', aka: 'audio codec', d: 'Compressed audio codecs used by web video. <code>.m4a</code> is an audio-only MP4. Use [[wav|Audio → WAV]] if TD will not read one.' },
+      { id: 'cookies', t: 'Cookies from browser', aka: 'login signed in age restricted', d: 'Lets the download tools borrow your browser\'s login, for private Pinterest pins or age-restricted YouTube videos. Set in Settings.' },
+      { id: 'bookmarklet', t: 'Browser button (bookmarklet)', d: 'A bookmark that sends the page you are on to this app. Drag it to your bookmarks bar from Settings.' },
+    ],
+  },
+  {
+    id: 'td', title: 'TouchDesigner',
+    items: [
+      { id: 'ops', t: 'TOP, CHOP, DAT', d: 'TouchDesigner operator families: <b>TOPs</b> handle images and video, <b>CHOPs</b> handle numbers and audio, <b>DATs</b> handle text and tables.' },
+      { id: 'moviefilein', t: 'Movie File In TOP', d: 'The TD operator that plays video files and image sequences. Codec choice matters most here: [[hap|HAP]] plays smoothest.' },
+      { id: 'audiofilein', t: 'Audio File In CHOP', d: 'The TD operator that plays audio files. WAV is the safest format.' },
+      { id: 'osc', t: 'OSC (Open Sound Control)', aka: 'osc in dat port 7000 send to td', d: 'A simple network message format used by creative tools. When a download or conversion finishes (or you press T), the app sends <code>/clipdash/new &lt;path&gt; &lt;folder&gt; &lt;kind&gt;</code> to TD on port 7000. Receive it with an OSC In DAT; see <code>td/README.md</code>.' },
+    ],
+  },
+  {
+    id: 'app', title: 'In this app',
+    items: [
+      { id: 'library', t: 'Library', d: 'The folder where your clips live and get sorted (set in Settings). Each library remembers its own [[hotkeys|hotkeys]] and [[autoconvert|auto-convert]] folders.' },
+      { id: 'inbox', t: 'Inbox', d: 'New screen recordings and screenshots found in the watched folders (your Desktop by default). Filing one moves it into the library.' },
+      { id: 'hotkeys', t: 'Hotkeys 1–9', aka: 'keys pinned', d: 'Your first nine top-level folders get number keys, shown as keycaps in the sidebar. Press one to open that folder, or select clips first to move them there.' },
+      { id: 'autoconvert', t: 'Auto-convert folder', d: 'A folder set (from its ⋯ menu) to convert everything that arrives in it to one preset, e.g. a <code>hap</code> folder.' },
+      { id: 'jobs', t: 'Jobs', d: 'Downloads and conversions in progress or finished. Two downloads and one conversion run at a time; the rest wait in line.' },
+      { id: 'proxy', t: 'Proxy', d: 'A small, low-quality H.264 copy made only so the browser can preview a clip. Stored in the library\'s <code>.clipdash</code> folder, never used in TD.' },
+    ],
+  },
+  {
+    id: 'tools', title: 'Tools behind the app',
+    items: [
+      { id: 'ffmpeg', t: 'ffmpeg', d: 'The command-line tool that does every conversion and makes thumbnails and previews.' },
+      { id: 'ffprobe', t: 'ffprobe', d: 'ffmpeg\'s companion that reads a file\'s codec, size, frame rate and so on. The tags on each clip come from it.' },
+      { id: 'ffmpeg_full', t: 'ffmpeg-full', d: 'A fuller Homebrew build of ffmpeg, installed alongside the normal one. Needed because the regular build cannot encode [[hap|HAP]].' },
+      { id: 'ytdlp', t: 'yt-dlp', d: 'Downloads video from YouTube, Pinterest video pins and over a thousand other sites. Update it from Settings when a site stops working.' },
+      { id: 'gallerydl', t: 'gallery-dl', d: 'Downloads images (and videos) from boards and galleries, such as Pinterest boards.' },
+      { id: 'sips', t: 'sips', d: 'macOS\'s built-in image tool, used for HEIC and AVIF thumbnails.' },
+      { id: 'homebrew', t: 'Homebrew (brew)', d: 'The macOS package manager used to install these tools, e.g. <code>brew install yt-dlp</code>.' },
+    ],
+  },
+];

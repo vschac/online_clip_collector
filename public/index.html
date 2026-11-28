@@ -28,6 +28,7 @@
     <button type="submit" class="primary">Get</button>
   </form>
   <div id="caps"></div>
+  <button id="glossBtn" class="icon" title="Glossary: what the terms mean (?)">?</button>
   <button id="settingsBtn" class="icon" title="Settings (,)">⚙</button>
 </header>
 
@@ -85,7 +86,7 @@
 
 <dialog id="convertDlg">
   <form method="dialog">
-    <h2>Convert <span id="convCount" class="muted"></span></h2>
+    <h2>Convert <span id="convCount" class="muted"></span><button type="button" class="link" data-gloss="presets">What do these mean?</button></h2>
     <div id="presets"></div>
     <div class="opts">
       <label>Frame rate <select name="fps">
@@ -131,6 +132,18 @@
     <pre id="logBody"></pre>
     <div class="actions"><button id="logCopy" type="button">Copy</button><button value="ok" class="primary">Close</button></div>
   </form>
+</dialog>
+
+<dialog id="glossDlg">
+  <div class="gh">
+    <h2>Glossary</h2>
+    <input id="glossSearch" type="search" placeholder="Search terms (e.g. HAP, VFR, alpha)" spellcheck="false">
+    <button type="button" class="icon" data-close title="Close (Esc)">✕</button>
+  </div>
+  <div class="gbody">
+    <nav id="glossNav"></nav>
+    <div id="glossList"></div>
+  </div>
 </dialog>
 
 <dialog id="settingsDlg">
@@ -191,6 +204,7 @@
       <tr><td><kbd>⌘A</kbd> / <kbd>Esc</kbd></td><td>Select all / clear</td></tr>
       <tr><td><kbd>←↑→↓</kbd></td><td>Move the selection</td></tr>
       <tr><td><kbd>N</kbd> / <kbd>/</kbd></td><td>New folder / Filter</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Glossary of terms</td></tr>
     </table>
     <p class="err" id="settingsErr" hidden></p>
     <div class="actions"><button type="button" data-close>Close</button><button value="save" class="primary">Save</button></div>

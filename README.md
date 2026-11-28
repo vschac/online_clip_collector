@@ -43,13 +43,13 @@ Homebrew's regular `ffmpeg` can play HAP but can't encode it, because it is buil
 - **Send to TD**: press **T**, or let finished jobs push automatically over OSC. See [td/README.md](td/README.md).
 - **Delete**: moves files to the macOS Trash. Nothing is hard-deleted.
 
-Keyboard shortcuts are listed in Settings (**,**).
+Keyboard shortcuts are listed in Settings (**,**). For what the terms mean (codecs, VFR, alpha, presets and so on), open the glossary with the **?** button or key. Its text lives in `public/glossary.js`.
 
 ## Files
 
 ```
 server.js        HTTP server, job queue, SSE progress, yt-dlp / gallery-dl / ffmpeg runners, OSC sender
-public/          index.html, app.js, style.css — the whole UI
+public/          index.html, app.js, style.css, glossary.js — the whole UI
 td/              OSC In DAT callback for TouchDesigner
 config.json      created on first run (library root, port, OSC target, tool paths, bookmarklet token)
 ```
