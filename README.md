@@ -50,7 +50,7 @@ Keyboard shortcuts are listed in Settings (**,**). For what the terms mean (code
 ```
 server.js        HTTP server, job queue, SSE progress, yt-dlp / gallery-dl / ffmpeg runners, OSC sender
 public/          index.html, app.js, style.css, glossary.js — the whole UI
-td/              OSC In DAT callback for TouchDesigner
+td/              TouchDesigner component (clip_collector.tox) and its callback source
 config.json      created on first run (library root, port, OSC target, tool paths, bookmarklet token)
 ```
 

@@ -8,14 +8,27 @@ Clip Collector sends an OSC message over UDP when a download or conversion finis
 
 `kind` is `download`, `manual`, `test`, or the preset key (`hap`, `hap_alpha`, `prores_hq`, `png_seq`, …). Host, port and address are set in the dashboard's Settings (default `127.0.0.1:7000`, `/clipdash/new`).
 
-## Setup (about one minute)
+## Setup
 
-1. Add an **OSC In DAT**. Set **Network Port** to `7000`.
-2. Add a **Movie File In TOP** named `moviefilein1`, and a **Table DAT** named `clip_bin` (optional; it becomes a running list of every clip sent over).
-3. Open the OSC In DAT's **Callbacks DAT** and replace its contents with [`clipcollector_callbacks.py`](clipcollector_callbacks.py).
-4. In the dashboard, open Settings and click **Send test**. The textport should print `Clip Collector: OSC test received`.
+1. Drag [`clip_collector.tox`](clip_collector.tox) into the network where you want clips to appear.
+2. Check the component's **Port** parameter (on its **Clip Collector** page) matches the port in the dashboard's Settings → OSC. The default is `7000`. Only one OSC In can listen on a port, so turn off any other OSC In on the same port.
+3. In the dashboard, open Settings and click **Send test**. The textport should print `Clip Collector: OSC test received`.
 
-Edit the three constants at the top of the callback to change which TOP loads clips, which table logs them, or to only auto-load certain presets (for example only HAP outputs).
+## What it does
+
+- Each clip you send gets its own **Movie File In TOP**, created next to the component (in the same network, not inside it), so you can move it and wire it into your network. New TOPs stack in a column below the component.
+- Spawned TOPs are tagged `clipcollector`. Sending a clip that already has a tagged TOP reuses it, and Movie File In TOPs you made yourself are never touched.
+- Every send is logged in the `clip_bin` table inside the component (path, folder, kind, time, top).
+- **Reset Log** on the **Clip Collector** page clears `clip_bin` and the OSC In message list. Spawned TOPs stay.
+
+The callback does its work one frame after the message arrives, so it runs outside the OSC In's cook and doesn't leave reference lines from your nodes to the component.
+
+Edit the constants at the top of `osc_in_callbacks` to change the spacing (`GAP`, `DY`), or to only spawn TOPs for certain kinds with `LOAD_KINDS` (for example only HAP outputs).
+
+## Files
+
+- `clip_collector.tox`: the component. Re-export it from TD (right-click → Save Component .tox) after changing it.
+- `clipcollector_callbacks.py`: a readable copy of `osc_in_callbacks`, so changes show up in diffs. Keep it in sync with the `.tox`.
 
 ## Which format to pick
 
