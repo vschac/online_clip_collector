@@ -543,11 +543,97 @@ function fmtBytes(n) { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (n >=
 // ───────────────────────────── conversion ─────────────────────────────
 
 function queueConvert(abs, presetKey, opts = {}) {
+  if (presetKey === 'trim') return queueTrim(abs, opts);
   const P = PRESETS[presetKey];
   if (!P) throw bad('unknown preset');
   if (!hasEncoder(P.enc)) throw bad(P.enc === 'hap' ? HAP_HINT : `encoder ${P.enc} not available`);
-  return createJob('encode', `${path.basename(abs)} → ${P.label}`, job => runConvert(job, abs, presetKey, opts),
+  const trim = P.kind === 'image' ? null : parseTrim(opts);
+  const title = `${path.basename(abs)}${trimLabel(trim)} → ${P.label}`;
+  return createJob('encode', title, job => runConvert(job, abs, presetKey, opts),
     { preset: presetKey, src: abs, kind: 'convert', opts });
+}
+
+// Trim range in seconds from opts.start / opts.end. null means the whole clip; end null means "to the end".
+function parseTrim(opts) {
+  const num = v => v === '' || v == null ? null : Number(v);
+  const start = num(opts.start) || 0, end = num(opts.end);
+  if (!Number.isFinite(start) || start < 0 || (end != null && (!Number.isFinite(end) || end <= start))) throw bad('invalid trim range');
+  return start > 0 || end != null ? { start, end } : null;
+}
+function fmtTime(s) { const m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(2).padStart(5, '0')}`; }
+const trimLabel = t => t ? ` [${fmtTime(t.start)}–${t.end == null ? 'end' : fmtTime(t.end)}]` : '';
+// Fit a trim to the clip's real length: null if it covers the whole clip.
+function fitTrim(trim, dur) {
+  if (!trim || !(dur > 0)) return trim;
+  if (trim.start >= dur) throw new Error(`trim start ${fmtTime(trim.start)} is past the end (${fmtTime(dur)})`);
+  if (trim.end != null && trim.end >= dur - 0.001) trim.end = null;
+  return trim.start || trim.end != null ? trim : null;
+}
+// ffmpeg input args for a trim, and the length of the result.
+// Seeking before -i restarts timestamps at 0, and is frame-accurate when re-encoding.
+function trimArgs(trim, abs, dur) {
+  const args = ['-hide_banner', '-y', '-progress', 'pipe:1', '-nostats'];
+  if (trim && trim.start) args.push('-ss', trim.start.toFixed(3));
+  args.push('-i', abs);
+  if (trim && trim.end != null) args.push('-t', (trim.end - trim.start).toFixed(3));
+  return { args, dur: trim ? (trim.end ?? dur) - trim.start : dur };
+}
+
+// ───────────── trim only (keep the format) ─────────────
+// Codecs where every frame is a keyframe: copying the stream cuts on the exact frame, losslessly.
+const INTRA_CODECS = new Set(['prores', 'hap', 'dnxhd', 'mjpeg', 'png', 'qtrle', 'rawvideo', 'v210', 'r210', 'cfhd', 'utvideo', 'huffyuv', 'ffvhuff', 'tiff', 'exr', 'notchlc', 'jpeg2000']);
+function queueTrim(abs, opts = {}) {
+  const trim = parseTrim(opts);
+  if (!trim) throw bad('set an in or out point first');
+  return createJob('encode', `${path.basename(abs)}${trimLabel(trim)} → Trim`, job => runTrim(job, abs, opts),
+    { preset: 'trim', src: abs, kind: 'convert', opts });
+}
+// Audio is always re-encoded: a copied audio track starts at the packet before the cut (or keeps
+// hidden pre-roll that TD may play). Lossless codecs stay as they are, so this is exact and lossless.
+function trimAudioArgs(acodec, outExt) {
+  if (/^(pcm_|flac$|alac$)/.test(acodec) && !(outExt === '.mp4' && acodec.startsWith('pcm_'))) return { args: ['-c:a', acodec], lossless: true };
+  if (acodec === 'mp3' && hasEncoder('libmp3lame')) return { args: ['-c:a', 'libmp3lame', '-q:a', '0'] };
+  if (['.mp4', '.m4a', '.m4v', '.mov', '.mkv', '.aac'].includes(outExt)) return { args: ['-c:a', 'aac', '-b:a', '256k'] };
+  return { args: ['-c:a', 'copy'], copy: true };
+}
+async function runTrim(job, abs, opts) {
+  const meta = await probe(abs);
+  const ap = meta.audio ? await run(cfg.bin.ffprobe, ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', '--', abs]) : null;
+  const acodec = ap && ap.ok ? ap.stdout.trim() : '';
+  if (meta.kind !== 'video' && meta.kind !== 'audio') throw new Error('only video and audio clips can be trimmed');
+  const trim = fitTrim(parseTrim(opts), meta.dur);
+  if (!trim) throw new Error('the trim covers the whole clip');
+  const ext = path.extname(abs).toLowerCase();
+  const { args, dur } = trimArgs(trim, abs, meta.dur);
+  let outExt = ext;
+  if (meta.kind === 'audio') {
+    const a = trimAudioArgs(acodec, ext);
+    args.push('-map', '0:a:0', ...a.args);
+    job.title += a.lossless ? ' (lossless)' : a.copy ? ' (copy)' : ' (re-encode)';
+  } else if (INTRA_CODECS.has(meta.codec)) {
+    args.push('-map', '0:v:0', '-c:v', 'copy');
+    if (acodec) args.push('-map', '0:a:0', ...trimAudioArgs(acodec, ext).args);
+    job.title += ' (copy, lossless)';
+  } else {
+    // Long-GOP codecs can only be cut on a keyframe without re-encoding, so re-encode in the same codec.
+    // VP9 / AV1 / others become H.264. Source timing is kept as it is (VFR stays VFR).
+    const hevc = meta.codec === 'hevc';
+    if ((!hevc && meta.codec !== 'h264') || !['.mov', '.mp4', '.m4v', '.mkv'].includes(ext)) outExt = ext === '.mov' ? '.mov' : '.mp4';
+    const venc = hevc ? (hasEncoder('hevc_videotoolbox') ? ['-c:v', 'hevc_videotoolbox', '-q:v', '70'] : ['-c:v', 'libx265', '-crf', '18'])
+      : (hasEncoder('h264_videotoolbox') ? ['-c:v', 'h264_videotoolbox', '-q:v', '75'] : ['-c:v', 'libx264', '-crf', '16']);
+    args.push('-map', '0:v:0', ...(acodec ? ['-map', '0:a:0'] : []), ...venc, '-tag:v', hevc ? 'hvc1' : 'avc1', '-fps_mode', 'passthrough');
+    if (!hevc) args.push('-pix_fmt', 'yuv420p');
+    if (acodec) args.push(...trimAudioArgs(acodec, outExt).args);
+    if (outExt !== '.mkv') args.push('-movflags', '+faststart');
+    job.title += ` (re-encode ${hevc ? 'H.265' : 'H.264'})`;
+  }
+  emitJob(job, true);
+  const dir = path.dirname(abs), base = path.basename(abs, path.extname(abs));
+  const out = await uniquePath(path.join(dir, `${base}_trim${outExt}`));
+  args.push(out);
+  try { await ffmpegWithProgress(job, cfg.bin.ffmpeg, args, dur); }
+  catch (e) { await fsp.rm(out, { force: true }); throw e; }
+  job.outputs.push(out);
 }
 
 function maybeAutoConvert(abs) {
@@ -563,7 +649,7 @@ async function runConvert(job, abs, key, opts) {
   const st = await fsp.stat(abs);
   const meta = await probe(abs, st);
   const dir = path.dirname(abs);
-  const base = path.basename(abs, path.extname(abs));
+  let base = path.basename(abs, path.extname(abs));
   const ext = path.extname(abs).toLowerCase();
 
   // stills
@@ -579,14 +665,16 @@ async function runConvert(job, abs, key, opts) {
   }
 
   const bin = P.enc === 'hap' && cfg.bin.ffmpegHap ? cfg.bin.ffmpegHap : cfg.bin.ffmpeg;
-  const args = ['-hide_banner', '-y', '-progress', 'pipe:1', '-nostats', '-i', abs];
+  const trim = fitTrim(parseTrim(opts), meta.dur);
+  const { args, dur } = trimArgs(trim, abs, meta.dur);
+  if (trim) base += '_trim';
 
   // audio only
   if (P.kind === 'audio') {
     if (!meta.audio) throw new Error('source has no audio');
     const out = await uniquePath(path.join(dir, `${base}${P.ext}`));
     args.push('-map', '0:a:0', '-vn', '-c:a', 'pcm_s16le', out);
-    await ffmpegWithProgress(job, bin, args, meta.dur);
+    await ffmpegWithProgress(job, bin, args, dur);
     job.outputs.push(out);
     return;
   }
@@ -621,7 +709,7 @@ async function runConvert(job, abs, key, opts) {
     args.push(out);
   }
   try {
-    await ffmpegWithProgress(job, bin, args, meta.dur);
+    await ffmpegWithProgress(job, bin, args, dur);
   } catch (e) {
     await fsp.rm(out, { recursive: true, force: true });
     throw e;

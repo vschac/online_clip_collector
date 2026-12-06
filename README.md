@@ -39,6 +39,9 @@ Homebrew's regular `ffmpeg` can play HAP but can't encode it, because it is buil
 - **Convert**: select clips and press **C**.
   - Every video preset forces a constant frame rate, because macOS screen recordings are VFR and stutter in TD. HAP output is padded to a multiple of 4.
   - Outputs are written next to the source as `name_preset.ext`. Originals are never touched.
+- **Trim**: in a video's preview (**Space**), press **I** and **O** to set the in and out points, or drag the handles under the video. **,** and **.** step one frame. Then:
+  - *Trim* (**⇧T**) keeps the format and writes `name_trim.ext`. ProRes, HAP and other codecs that store every frame whole are copied, so the cut is lossless and instant. H.264 and H.265 are re-encoded in the same codec so the cut lands on the exact frame; VP9 and AV1 become H.264.
+  - *Trim & convert…* cuts and converts in one step, writing `name_trim_preset.ext`. You can also type the start and end in the Convert dialog for a single clip.
 - **Auto-convert**: in a folder's ⋯ menu, choose a preset. Anything downloaded or filed into that folder converts on arrival. For example, a `hap/` folder can turn everything into HAP.
 - **Send to TD**: press **T**, or let finished jobs push automatically over OSC. See [td/README.md](td/README.md).
 - **Delete**: moves files to the macOS Trash. Nothing is hard-deleted.

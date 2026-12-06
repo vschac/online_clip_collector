@@ -102,8 +102,11 @@
         <option value="square">Center square</option>
       </select></label>
       <label class="check"><input type="checkbox" name="audio" checked> Keep audio</label>
+      <label id="trimOpt" title="Only convert part of the clip. Seconds or m:ss.ms. Leave End empty to go to the end.">Trim
+        <input name="start" class="tt" type="text" spellcheck="false" placeholder="start" pattern="(\d+:){0,2}\d+(\.\d*)?">–<input name="end" class="tt" type="text" spellcheck="false" placeholder="end" pattern="(\d+:){0,2}\d+(\.\d*)?">
+      </label>
     </div>
-    <p class="note">Outputs are written next to each source as <code>name_preset.ext</code>. Originals are never touched. Every video preset forces constant frame rate (fixes macOS screen-recording stutter in TD).</p>
+    <p class="note">Outputs are written next to each source as <code>name_preset.ext</code> (trimmed: <code>name_trim_preset.ext</code>). Originals are never touched. Every video preset forces constant frame rate (fixes macOS screen-recording stutter in TD).</p>
     <div class="actions">
       <button type="button" data-close>Cancel</button>
       <button id="convGo" value="go" class="primary" disabled>Convert</button>
@@ -198,6 +201,9 @@
       <tr><td><kbd>⌘V</kbd></td><td>Queue a pasted link into the current folder (or paste an image)</td></tr>
       <tr><td><kbd>1</kbd>–<kbd>9</kbd></td><td>Move selection to the folder with that key, or open that folder if nothing is selected</td></tr>
       <tr><td><kbd>Space</kbd></td><td>Preview</td></tr>
+      <tr><td><kbd>I</kbd> / <kbd>O</kbd></td><td>In preview: set the trim in / out point at the current frame</td></tr>
+      <tr><td><kbd>,</kbd> / <kbd>.</kbd></td><td>In preview: step back / forward one frame</td></tr>
+      <tr><td><kbd>⇧T</kbd></td><td>Trim the clip to its in / out points, keeping the format</td></tr>
       <tr><td><kbd>C</kbd> / <kbd>M</kbd> / <kbd>R</kbd> / <kbd>T</kbd></td><td>Convert / Move / Reveal in Finder / Send to TD</td></tr>
       <tr><td><kbd>Enter</kbd></td><td>Rename</td></tr>
       <tr><td><kbd>⌫</kbd></td><td>Move to Trash</td></tr>

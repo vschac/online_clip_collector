@@ -570,6 +570,12 @@ function openConvert(refs = [...S.sel]) {
   const opts = LS.get('convOpts', {});
   const form = $('#convertDlg form');
   form.fps.value = opts.fps || 'source'; form.width.value = opts.width || ''; form.crop.value = opts.crop || ''; form.audio.checked = opts.audio !== false;
+  // Trimming applies to a single video or audio clip; times come from the preview's in/out points.
+  const one = files.length === 1 && (files[0].kind === 'video' || files[0].kind === 'audio') ? files[0] : null;
+  $('#trimOpt').hidden = !one;
+  const t = one && trims.get(one.ref);
+  form.start.value = t ? fmtT(t.in) : ''; form.end.value = t && t.out != null ? fmtT(t.out) : '';
+  form.start.setCustomValidity(''); form.end.setCustomValidity('');
   $('#convCount').textContent = `${files.length} file${files.length > 1 ? 's' : ''}`;
   const usable = $$('#presets .preset:not([disabled])').map(b => b.dataset.key);
   pickPreset(usable.includes(convPreset) ? convPreset : usable[0] || '');
@@ -583,11 +589,32 @@ function pickPreset(key) {
 }
 $('#presets').addEventListener('click', e => { const b = e.target.closest('.preset'); if (b && !b.disabled) pickPreset(b.dataset.key); });
 $('#presets').addEventListener('dblclick', e => { const b = e.target.closest('.preset'); if (b && !b.disabled) { pickPreset(b.dataset.key); $('#convertDlg').close('go'); } });
+// Check the trim times before the dialog closes, so a typo keeps it open.
+function readTrim() {
+  const form = $('#convertDlg form');
+  if ($('#trimOpt').hidden) return null;
+  const a = parseT(form.start.value), b = parseT(form.end.value), d = fileByRef(convRefs[0])?.dur || Infinity;
+  form.start.setCustomValidity(Number.isNaN(a) ? 'Use seconds or m:ss.ms, e.g. 0:12.5' : a >= d ? 'Start is past the end of the clip' : '');
+  form.end.setCustomValidity(Number.isNaN(b) ? 'Use seconds or m:ss.ms, e.g. 0:18' : b != null && b <= (a || 0) ? 'End must be after start' : '');
+  return form.start.validity.valid && form.end.validity.valid ? { start: a || 0, end: b } : undefined;
+}
+$('#convertDlg form').addEventListener('input', e => { if (e.target.name === 'start' || e.target.name === 'end') e.target.setCustomValidity(''); });
+$('#convertDlg form').addEventListener('submit', e => {
+  if (e.submitter?.value !== 'go' || readTrim() !== undefined) return;
+  e.preventDefault();
+  const form = $('#convertDlg form');
+  (form.start.validity.valid ? form.end : form.start).reportValidity();
+});
 $('#convertDlg').addEventListener('close', async () => {
   if ($('#convertDlg').returnValue !== 'go' || !convPreset) return;
   const form = $('#convertDlg form');
   const opts = { fps: form.fps.value, width: form.width.value, crop: form.crop.value, audio: form.audio.checked };
   LS.set('convOpts', opts); LS.set('preset', convPreset);
+  const trim = readTrim();
+  if (trim && (trim.start > 0 || trim.end != null)) {
+    Object.assign(opts, trim);
+    trims.set(convRefs[0], { in: trim.start, out: trim.end });
+  } else if (trim) trims.delete(convRefs[0]);
   const p = S.presets.find(x => x.key === convPreset);
   const ok = f => p.kind === 'video' ? f.kind === 'video' : p.kind === 'audio' ? f.kind === 'video' || f.kind === 'audio' : f.kind === 'image';
   const files = convRefs.map(fileByRef).filter(Boolean);
@@ -603,14 +630,15 @@ $('#convertDlg').addEventListener('close', async () => {
 let previewRef = null;
 function openPreview(ref) {
   const f = fileByRef(ref); if (!f) return;
-  previewRef = ref;
+  previewRef = ref; trimUI = null;
   const browserImg = /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(f.name);
   const stage = f.kind === 'video' ? `<video src="${f.playable ? media(f) : proxy(f)}" controls autoplay loop muted playsinline></video>`
     : f.kind === 'image' ? `<img src="${browserImg ? media(f) : thumb(f)}" alt="">`
     : f.kind === 'audio' ? `<audio src="${media(f)}" controls autoplay></audio>` : '<span class="ph">no preview</span>';
   const GLOSS_ROW = { Codec: 'codec', 'Frame rate': 'fps', 'Pixel fmt': 'pixfmt', Alpha: 'alpha', Audio: 'mute' };
   const row = (k, v) => v ? `<dt>${GLOSS_ROW[k] ? `<a data-gloss="${GLOSS_ROW[k]}" title="What is this?">${k}</a>` : k}</dt><dd>${v}</dd>` : '';
-  $('#previewBody').innerHTML = `<div class="stage">${stage}</div><div class="side">
+  const trimmable = (f.kind === 'video' || f.kind === 'audio') && f.dur > 0;
+  $('#previewBody').innerHTML = `<div class="main"><div class="stage">${stage}</div>${trimmable ? TRIM_BAR : ''}</div><div class="side">
     <h2>${esc(f.name)}</h2>
     <dl>
       ${row('Codec', esc(f.codecLabel))}${row('Size', f.w ? `${f.w}×${f.h}` : '')}
@@ -626,8 +654,9 @@ function openPreview(ref) {
       <button data-p="convert">Convert…</button><button data-p="reveal">Reveal</button><button data-p="copy">Copy path</button>
       <button data-p="td">Send to TD</button><button data-p="open">Open</button>
     </div>
-    <p class="note">← → for previous / next · Esc to close</p>
+    <p class="note">← → previous / next · ${trimmable ? '<kbd>I</kbd> <kbd>O</kbd> trim in / out · <kbd>,</kbd> <kbd>.</kbd> step a frame · ' : ''}Esc to close</p>
   </div>`;
+  if (trimmable) setupTrim(f);
   const dlg = $('#previewDlg');
   if (!dlg.open) dlg.showModal();
 }
@@ -636,20 +665,131 @@ $('#previewBody').addEventListener('click', e => {
   const ref = previewRef, f = fileByRef(ref);
   const p = b.dataset.p;
   if (p === 'convert') { $('#previewDlg').close(); openConvert([ref]); }
+  else if (p === 'trimonly') trimOnly(ref).catch(fail);
+  else if (p === 'trim') { const has = trims.has(ref); $('#previewDlg').close(); openConvert([ref]); if (!has) toast('Set an in or out point first (I / O), or type the times here'); }
   else if (p === 'reveal') api('/api/reveal', { ref }).catch(fail);
   else if (p === 'copy') copyText(f.path).catch(fail);
   else if (p === 'td') api('/api/td', { refs: [ref] }).then(() => toast('Sent to TD', 'ok')).catch(fail);
   else if (p === 'open') api('/api/open', { ref }).catch(fail);
 });
-$('#previewDlg').addEventListener('close', () => { $('#previewBody').innerHTML = ''; previewRef = null; });
+$('#previewDlg').addEventListener('close', () => { trimUI = null; $('#previewBody').innerHTML = ''; previewRef = null; });
 $('#previewDlg').addEventListener('click', e => { if (e.target === $('#previewDlg')) $('#previewDlg').close(); });
 $('#previewDlg').addEventListener('keydown', e => {
+  if (e.key === 'T' && e.shiftKey && trimUI) { e.preventDefault(); trimOnly(previewRef).catch(fail); return; }
+  if (trimUI && !e.metaKey && !e.ctrlKey && !e.altKey && trimUI.key(e.key.toLowerCase())) { e.preventDefault(); return; }
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   const list = S.view.length && S.view.some(f => f.ref === previewRef) ? S.view : S.inbox;
   const i = list.findIndex(f => f.ref === previewRef);
   const n = list[i + (e.key === 'ArrowRight' ? 1 : -1)];
   if (n) { e.preventDefault(); openPreview(n.ref); if (list === S.view) { S.sel = new Set([n.ref]); S.anchor = S.focus = n.ref; updateSelUI(); } }
 });
+
+// ───────────── trim ─────────────
+// In/out points per clip, in seconds (out null = to the end). Kept for the session so the
+// Convert dialog (C) picks them up after the preview is closed.
+const trims = new Map();
+let trimUI = null;
+const fmtT = s => { const m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(3).padStart(6, '0')}`; };
+// "12.5", "1:02.25" or "1:02:03" → seconds; '' → null; anything else → NaN.
+function parseT(str) {
+  str = String(str ?? '').trim();
+  if (!str) return null;
+  if (!/^(\d+:){0,2}\d+(\.\d*)?$/.test(str)) return NaN;
+  return str.split(':').reduce((a, p) => a * 60 + Number(p), 0);
+}
+const TRIM_BAR = `<div class="trim">
+  <div class="track" title="Drag the handles to set in / out. Click to seek."><div class="range"></div><div class="head"></div><span class="hd in"></span><span class="hd out"></span></div>
+  <div class="tr-row">
+    <button type="button" data-tr="in" title="Set in point at the current frame (I)">In <kbd>I</kbd></button>
+    <span class="tc t-in"></span><span class="dash">–</span><span class="tc t-out"></span>
+    <button type="button" data-tr="out" title="Set out point at the current frame (O)">Out <kbd>O</kbd></button>
+    <span class="len"></span>
+    <button type="button" data-tr="clear" class="clr" title="Use the whole clip">Clear</button>
+    <span class="grow"></span>
+    <button type="button" data-p="trimonly" title="Cut out the in–out range and keep the format (Shift+T)">Trim <kbd>⇧T</kbd></button>
+    <button type="button" data-p="trim" class="primary" title="Cut out the in–out range and convert it">Trim &amp; convert…</button>
+  </div>
+</div>`;
+// Cut the in–out range out into name_trim.ext, keeping the format (the server picks copy or same-codec re-encode).
+async function trimOnly(ref) {
+  const t = trims.get(ref);
+  if (!t) return toast('Set an in or out point first: open the preview (Space) and press I / O');
+  await api('/api/convert', { refs: [ref], preset: 'trim', opts: { start: t.in, end: t.out } });
+  toast(`Trimming ${fmtT(t.in)}–${t.out == null ? 'end' : fmtT(t.out)}`, 'ok');
+}
+function setupTrim(f) {
+  const v = $('#previewBody .stage video, #previewBody .stage audio'), bar = $('#previewBody .trim');
+  const track = $('.track', bar);
+  const dur = () => v.duration > 0 && isFinite(v.duration) ? v.duration : f.dur;
+  const get = () => trims.get(f.ref) || { in: 0, out: null };
+  const frame = 1 / (f.fps || 30);
+  function set(a, b) {
+    const d = dur();
+    a = Math.max(0, Math.min(a, d - frame));
+    if (b != null && (b >= d - 0.001 || b <= a)) b = null;
+    if (!a && b == null) trims.delete(f.ref); else trims.set(f.ref, { in: a, out: b });
+    v.loop = !trims.has(f.ref);
+    draw();
+  }
+  function draw() {
+    const d = dur(), t = get(), out = t.out ?? d, pct = x => `${(x / d) * 100}%`;
+    $('.range', bar).style.left = pct(t.in); $('.range', bar).style.right = `${100 - (out / d) * 100}%`;
+    $('.hd.in', bar).style.left = pct(t.in); $('.hd.out', bar).style.left = pct(out);
+    $('.t-in', bar).textContent = fmtT(t.in); $('.t-out', bar).textContent = fmtT(out);
+    $('.len', bar).textContent = trims.has(f.ref) ? `${fmtT(out - t.in)} of ${fmtT(d)}` : 'whole clip';
+    bar.classList.toggle('on', trims.has(f.ref));
+    drawHead();
+  }
+  const drawHead = () => { $('.head', bar).style.left = `${(v.currentTime / dur()) * 100}%`; };
+  const setIn = () => { const t = get(), c = v.currentTime; set(c, t.out != null && t.out <= c ? null : t.out); };
+  const setOut = () => { const t = get(), c = v.currentTime; set(t.in >= c ? 0 : t.in, c); };
+  const step = n => { v.pause(); v.currentTime = Math.max(0, Math.min(dur(), v.currentTime + n * frame)); };
+
+  // Play only the trimmed range while it plays; scrubbing outside it while paused is fine.
+  const keepInRange = () => {
+    const t = get();
+    if (!v.paused && t.out != null && v.currentTime >= t.out) v.currentTime = t.in;
+    drawHead();
+  };
+  const tick = () => {
+    if (!bar.isConnected) return;
+    keepInRange();
+    v.requestVideoFrameCallback ? v.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+  };
+  v.addEventListener('ended', () => { if (trims.has(f.ref)) { v.currentTime = get().in; v.play(); } });
+  v.addEventListener('loadedmetadata', draw);
+  v.addEventListener('timeupdate', keepInRange);
+  v.addEventListener('play', () => { const t = get(); if (v.currentTime < t.in || (t.out != null && v.currentTime >= t.out)) v.currentTime = t.in; });
+  if (trims.has(f.ref)) { v.loop = false; v.currentTime = get().in; }
+
+  track.addEventListener('pointerdown', e => {
+    const r = track.getBoundingClientRect(), d = dur(), t = get();
+    const at = x => Math.max(0, Math.min(1, (x - r.left) / r.width)) * d;
+    const px = x => (x / d) * r.width + r.left;
+    const which = Math.abs(e.clientX - px(t.in)) < 7 ? 'in' : Math.abs(e.clientX - px(t.out ?? d)) < 7 ? 'out' : 'seek';
+    const wasPlaying = !v.paused;
+    if (which !== 'seek') v.pause();
+    const move = ev => {
+      const x = at(ev.clientX), cur = get();
+      if (which === 'in') set(Math.min(x, (cur.out ?? d) - frame), cur.out);
+      else if (which === 'out') set(cur.in, Math.max(x, cur.in + frame));
+      v.currentTime = which === 'in' ? get().in : which === 'out' ? (get().out ?? d) : x;
+      drawHead();
+    };
+    move(e);
+    track.setPointerCapture(e.pointerId);
+    track.onpointermove = move;
+    track.onpointerup = () => { track.onpointermove = track.onpointerup = null; if (which !== 'seek' && wasPlaying) { v.currentTime = get().in; v.play(); } };
+  });
+  bar.addEventListener('click', e => {
+    const b = e.target.closest('button[data-tr]'); if (!b) return;
+    b.blur();
+    ({ in: setIn, out: setOut, clear: () => set(0, null) })[b.dataset.tr]();
+  });
+  trimUI = { key: k => { const fn = { i: setIn, o: setOut, ',': () => step(-1), '.': () => step(1) }[k]; if (fn) fn(); return !!fn; } };
+  draw();
+  tick();
+}
 
 // ───────────── jobs ─────────────
 function jobHTML(j) {
@@ -701,7 +841,7 @@ function onJob(j) {
     if (j.status === 'done') {
       const refs = j.outputs.map(absToRef).filter(Boolean);
       refs.forEach(r => S.newRefs.add(r));
-      if (j.kind !== 'update') toast(`${j.kind === 'convert' ? 'Converted' : 'Downloaded'}: ${j.title}`, 'ok');
+      if (j.kind !== 'update') toast(`${j.preset === 'trim' ? 'Trimmed' : j.kind === 'convert' ? 'Converted' : 'Downloaded'}: ${j.title}`, 'ok');
       else toast(`yt-dlp: ${j.detail}`, 'ok');
       if (refs.some(r => relDir(r) === S.cur)) loadFilesSoon();
     } else if (j.status === 'error') toast(`Failed: ${j.title} — ${j.detail}`, 'err');
@@ -826,6 +966,7 @@ document.addEventListener('keydown', e => {
     case 'm': return run(() => moveMenu());
     case 'r': return run(reveal);
     case 't': return run(sendTD);
+    case 'T': return run(() => S.sel.size === 1 ? trimOnly([...S.sel][0]) : toast('Select one clip to trim'));
     case 'n': return run(() => newFolder(S.cur));
     case '/': return run(() => $('#filter').focus());
     case '?': return run(() => openGlossary());
