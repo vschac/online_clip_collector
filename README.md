@@ -1,5 +1,7 @@
 # Clip Collector
 
+Human note: I made this tool to put a front end on the cli tools I've been using to gather clips to use in Touch Designer. Its meant to be a simple local app, 100% vibe coded. However since I'm not writing any of the code and this isn't going anywhere, no need to use any fancy frameworks. I think this is how vibe coded software should be; simple, local, no security boundaries, and built for something you need. 
+
 A local dashboard for gathering clips for TouchDesigner. Download from YouTube and Pinterest, collect screen recordings, file them into folders and convert them to TD-friendly formats, all from one page.
 
 No build step and no npm dependencies. `server.js` uses only Node built-ins and runs the CLI tools you already have: `yt-dlp`, `ffmpeg`/`ffprobe`, `gallery-dl` (optional) and macOS `sips`.
