@@ -921,6 +921,203 @@ document.addEventListener('paste', e => {
   else toast('Clipboard has no link');
 });
 
+// ───────────── clips: download only parts of a long video ─────────────
+// The dialog reads the video's length (and chapters) first, generates a list of time ranges,
+// lets you edit it, then queues one yt-dlp job that fetches just those ranges.
+const CL = { info: null, clips: [], seq: 0 };
+const clipsForm = $('#clipsDlg form');
+const r1 = x => Math.round(x * 10) / 10;
+const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
+// Seconds → "1:02:03", "2:03" or "2:03.5".
+function fmtClock(s) {
+  s = r1(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s - Math.floor(s / 60) * 60;
+  const sec = (Number.isInteger(x) ? String(x) : x.toFixed(1)).padStart(Number.isInteger(x) ? 2 : 4, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+const folderFor = title => String(title || '').replace(/[\/\\:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'clips';
+const QUALITY_LABEL = () => $('#quality').selectedOptions[0]?.textContent || '';
+
+async function openClips() {
+  const raw = $('#url').value;
+  const urls = [...new Set(raw.match(URL_RE) || [])];
+  if (urls.length !== 1) return toast(urls.length ? 'Clips work on one video at a time: leave a single link in the box' : 'Paste a video link into the box first');
+  const seq = ++CL.seq;
+  CL.info = null; CL.clips = [];
+  const g = LS.get('clipGen', {});
+  clipsForm.count.value = g.count || 10; clipsForm.len.value = g.len || 10;
+  clipsForm.skipStart.value = g.skipStart ?? 2; clipsForm.skipEnd.value = g.skipEnd ?? 2;
+  clipsForm.ownFolder.checked = g.ownFolder !== false; clipsForm.folder.disabled = !clipsForm.ownFolder.checked;
+  $('#clipsTitle').textContent = '';
+  $('#clipsLoading').textContent = 'Reading the video…';
+  $('#clipsLoading').hidden = false; $('#clipsBody').hidden = true; $('#clipsErr').hidden = true;
+  $('#clipsGo').disabled = true; $('#clipsGo').textContent = 'Download';
+  $('#clipsDlg').returnValue = '';
+  $('#clipsDlg').showModal();
+  let info;
+  try { info = await api('/api/video-info', { url: urls[0] }); }
+  catch (e) { if (seq === CL.seq) { $('#clipsLoading').hidden = true; clipsErr(e.message); } return; }
+  if (seq !== CL.seq || !$('#clipsDlg').open) return;
+  CL.info = info;
+  $('#clipsTitle').textContent = `${info.title} · ${fmtClock(info.duration)}`;
+  $('#clipsTitle').title = info.url;
+  const hasCh = info.chapters.length >= 2;
+  const chOpt = clipsForm.spread.querySelector('[value=chapters]');
+  chOpt.hidden = chOpt.disabled = !hasCh;
+  chOpt.textContent = hasCh ? `one per chapter (${info.chapters.length})` : 'one per chapter';
+  clipsForm.spread.value = g.spread === 'chapters' && !hasCh ? 'even' : g.spread || 'even';
+  clipsForm.folder.value = folderFor(info.title);
+  $('#clipsQuality').textContent = QUALITY_LABEL();
+  $('#clipsLoading').hidden = true; $('#clipsBody').hidden = false;
+  generateClips();
+}
+function clipsErr(msg) { const el = $('#clipsErr'); el.textContent = msg || ''; el.hidden = !msg; }
+
+// Build the list from the settings at the top. Evenly: one clip in the middle of each of N equal
+// slices of the video (minus the skipped start and end). Random: one random spot per slice, so
+// clips never bunch up. Chapters: the middle of each chapter (N of them, spread over the list).
+function generateClips() {
+  const info = CL.info; if (!info) return;
+  const f = clipsForm, D = info.duration, spread = f.spread.value;
+  const N = clamp(Math.round(+f.count.value) || 1, 1, 100);
+  const L = clamp(+f.len.value || 10, 0.5, D);
+  const skipS = clamp(+f.skipStart.value || 0, 0, 45), skipE = clamp(+f.skipEnd.value || 0, 0, 45);
+  LS.set('clipGen', { count: N, len: +f.len.value || 10, spread, skipStart: skipS, skipEnd: skipE, ownFolder: f.ownFolder.checked });
+  $$('.skip', f).forEach(el => el.classList.toggle('off', spread === 'chapters'));
+  f.skipStart.disabled = f.skipEnd.disabled = spread === 'chapters';
+  $('#clipsReroll').hidden = spread !== 'random';
+  let clips = [];
+  if (spread === 'chapters') {
+    const chs = info.chapters, n = Math.min(N, chs.length);
+    for (let i = 0; i < n; i++) {
+      const c = chs[n === chs.length ? i : Math.floor((i + 0.5) * chs.length / n)];
+      const len = Math.min(L, c.end - c.start);
+      const start = clamp((c.start + c.end) / 2 - len / 2, c.start, c.end - len);
+      clips.push({ start: r1(start), end: r1(start + len), label: c.title });
+    }
+  } else {
+    const a = D * skipS / 100, span = D * (1 - skipE / 100) - a, slice = span / N;
+    for (let i = 0; i < N; i++) {
+      const start = spread === 'random' ? a + i * slice + Math.random() * Math.max(slice - L, 0) : a + (i + 0.5) * slice - L / 2;
+      const s = clamp(start, 0, D - L);
+      clips.push({ start: r1(s), end: r1(Math.min(s + L, D)) });
+    }
+  }
+  CL.clips = clips;
+  renderClips();
+}
+
+function renderClips() {
+  $('#clipsList').innerHTML = CL.clips.map((c, i) => `<div class="crow" data-i="${i}">
+    <span class="ix">${i + 1}</span>
+    <input class="tt" data-f="start" value="${fmtClock(c.start)}" spellcheck="false" aria-label="Clip ${i + 1} start">
+    <span class="dash">–</span>
+    <input class="tt" data-f="end" value="${fmtClock(c.end)}" spellcheck="false" aria-label="Clip ${i + 1} end">
+    <span class="len"></span>
+    <span class="lbl" title="${esc(c.label || '')}">${esc(c.label || '')}</span>
+    <button type="button" class="icon sm" data-x title="Remove this clip">✕</button>
+  </div>`).join('');
+  updateClips();
+}
+
+// Re-check every row and redraw the timeline and the summary. Returns the clips if all are valid.
+function updateClips() {
+  const D = CL.info?.duration || 0;
+  const rows = $$('#clipsList .crow');
+  const seen = new Map();
+  let ok = rows.length > 0;
+  rows.forEach((row, i) => {
+    const c = CL.clips[i], [si, ei] = $$('input', row);
+    const a = parseT(si.value), b = parseT(ei.value);
+    let es = '', ee = '';
+    if (a == null || Number.isNaN(a)) es = 'Use h:mm:ss, m:ss or seconds';
+    else if (a >= D) es = `Past the end of the video (${fmtClock(D)})`;
+    else if (seen.has(Math.floor(a))) es = `Clip ${seen.get(Math.floor(a)) + 1} starts in the same second`;
+    if (b == null || Number.isNaN(b)) ee = 'Use h:mm:ss, m:ss or seconds';
+    else if (!es && b <= a) ee = 'End must be after start';
+    else if (b > D + 0.05) ee = `Past the end of the video (${fmtClock(D)})`;
+    si.setCustomValidity(es); ei.setCustomValidity(ee);
+    si.title = es; ei.title = ee;
+    if (!es) { seen.set(Math.floor(a), i); c.start = a; }
+    if (!ee) c.end = Math.min(b, D);
+    c.bad = !!(es || ee);
+    if (c.bad) ok = false;
+    $('.len', row).textContent = c.bad ? '' : `${r1(c.end - c.start)} s`;
+  });
+  // Timeline: chapter ticks, skipped ends shaded, one mark per clip.
+  const pct = x => `${(x / D * 100).toFixed(3)}%`, f = clipsForm;
+  const shade = f.spread.value === 'chapters' ? '' :
+    `<span class="skipz" style="left:0;width:${clamp(+f.skipStart.value || 0, 0, 45)}%"></span><span class="skipz" style="right:0;width:${clamp(+f.skipEnd.value || 0, 0, 45)}%"></span>`;
+  const ticks = (CL.info?.chapters || []).slice(1).map(c => `<span class="tick" style="left:${pct(c.start)}" title="${esc(c.title)} · ${fmtClock(c.start)}"></span>`).join('');
+  const marks = CL.clips.map((c, i) => c.bad ? '' :
+    `<span class="mk" data-i="${i}" style="left:${pct(c.start)};width:${pct(c.end - c.start)}" title="${i + 1}: ${fmtClock(c.start)}–${fmtClock(c.end)}"></span>`).join('');
+  $('#clipsTimeline').innerHTML = shade + ticks + marks;
+  const good = CL.clips.filter(c => !c.bad), total = good.reduce((s, c) => s + c.end - c.start, 0);
+  const overlap = good.slice().sort((x, y) => x.start - y.start).some((c, i, a) => i && c.start < a[i - 1].end - 0.05);
+  $('#clipsSum').innerHTML = CL.clips.length ? `${CL.clips.length} clip${CL.clips.length > 1 ? 's' : ''} · ${fmtClock(total)} in all${overlap ? ' · <span class="warn">some clips overlap</span>' : ''}` : '';
+  const n = CL.clips.length;
+  $('#clipsGo').disabled = !ok;
+  $('#clipsGo').textContent = n ? `Download ${n} clip${n > 1 ? 's' : ''}` : 'Download';
+  return ok ? CL.clips : null;
+}
+
+$('#clipsBtn').onclick = () => openClips().catch(fail);
+$('#url').addEventListener('keydown', e => { if (e.key === 'Enter' && e.altKey) { e.preventDefault(); openClips().catch(fail); } });
+$('.gen', clipsForm).addEventListener('input', debounce(generateClips, 250));
+$('.gen', clipsForm).addEventListener('change', generateClips);
+// Enter in a settings field applies it instead of submitting the dialog.
+$('.gen', clipsForm).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); generateClips(); } });
+$('#clipsReroll').onclick = generateClips;
+$('#clipsList').addEventListener('input', updateClips);
+$('#clipsList').addEventListener('change', e => { // tidy the typed time once the field is left
+  const inp = e.target.closest('input'); if (!inp || inp.validationMessage) return;
+  const c = CL.clips[+inp.closest('.crow').dataset.i];
+  inp.value = fmtClock(c[inp.dataset.f]);
+});
+$('#clipsList').addEventListener('click', e => {
+  const x = e.target.closest('[data-x]'); if (!x) return;
+  CL.clips.splice(+x.closest('.crow').dataset.i, 1);
+  renderClips();
+});
+$('#clipsTimeline').addEventListener('click', e => {
+  const mk = e.target.closest('.mk'); if (!mk) return;
+  const inp = $(`#clipsList .crow[data-i="${mk.dataset.i}"] input`);
+  inp.scrollIntoView({ block: 'nearest' }); inp.focus(); inp.select();
+});
+$('#clipsAdd').onclick = () => {
+  const D = CL.info?.duration; if (!D) return;
+  const L = clamp(+clipsForm.len.value || 10, 0.5, D);
+  // Put the new clip in the middle of the biggest stretch no clip covers yet.
+  const sorted = CL.clips.filter(c => !c.bad).sort((x, y) => x.start - y.start);
+  let gap = [0, D, -1], at = 0;
+  for (const c of [...sorted, { start: D, end: D }]) {
+    if (c.start - at > gap[2]) gap = [at, c.start, c.start - at];
+    at = Math.max(at, c.end);
+  }
+  const start = r1(clamp((gap[0] + gap[1]) / 2 - L / 2, 0, D - L));
+  CL.clips.push({ start, end: r1(Math.min(start + L, D)) });
+  renderClips();
+  const inp = $('#clipsList .crow:last-child input'); inp.focus(); inp.select();
+};
+clipsForm.ownFolder.onchange = () => { clipsForm.folder.disabled = !clipsForm.ownFolder.checked; LS.set('clipGen', { ...LS.get('clipGen', {}), ownFolder: clipsForm.ownFolder.checked }); };
+clipsForm.addEventListener('submit', e => {
+  if (e.submitter?.value !== 'go' || updateClips()) return;
+  e.preventDefault();
+  $('#clipsList input:invalid')?.reportValidity();
+});
+$('#clipsDlg').addEventListener('close', async () => {
+  if ($('#clipsDlg').returnValue !== 'go' || !CL.info) return;
+  const clips = updateClips(); if (!clips) return;
+  const own = clipsForm.ownFolder.checked && clipsForm.folder.value.trim();
+  const sections = clips.map(c => ({ start: c.start, end: c.end }));
+  try {
+    const { jobs } = await api('/api/download', { urls: [CL.info.url], dest: S.cur, quality: $('#quality').value, sections, subfolder: own || undefined });
+    const where = folderLabel(S.cur ? (own ? `${S.cur}/${own}` : S.cur) : own || '');
+    toast(`Queued ${sections.length} clip${sections.length > 1 ? 's' : ''} → ${where}`, 'ok');
+    if (jobs?.length) $('#url').value = '';
+  } catch (err) { fail(err); }
+});
+
 // ───────────── keyboard ─────────────
 function moveFocus(dx, dy, extend) {
   const cards = $$('#grid .card'); if (!cards.length) return;

@@ -32,6 +32,7 @@ Homebrew's regular `ffmpeg` can play HAP but can't encode it, because it is buil
   - Paste a link into the top bar, or press ⌘V anywhere on the page. It downloads into the folder you're looking at.
   - Pick *1080p H.264* for a TD-friendly download, *Video only*, or *Audio → WAV*.
   - Pinterest boards automatically go through gallery-dl.
+  - **Clips…** (or **⌥Enter** in the link box): download only some short pieces of a long video, like 10 clips of 10 seconds from a 4-hour compilation. Choose how many and how long, and spread them evenly, at random, or one per chapter, skipping the first and last few percent. Edit the times, add or remove clips, then download. Only those parts are fetched. Each clip is cut on the exact frame (re-encoded) and named after its start time, by default into a folder named after the video.
 - **Browser button**: Settings → drag **＋ Clip Collector** to your bookmarks bar. Click it on any YouTube or Pinterest page to send that page to the folder you last had open.
 - **Inbox**: new `Screen Recording …` and `Screenshot …` files on your Desktop show up on the right. Click *File here*, or *File + convert*, or drag them onto a folder.
 - **Sort**

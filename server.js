@@ -441,15 +441,56 @@ const DIRECT_RE = /\.(mp4|mov|webm|m4v|gif|png|jpe?g|webp|avif|heic)$/i;
 
 function queueDownload(rawUrl, destRel, opts = {}) {
   const url = parseUrl(rawUrl);
-  const destAbs = libPath(destRel || '');
+  const sections = opts.sections == null ? null : parseSections(opts.sections);
+  let destAbs = libPath(destRel || '');
+  if (sections && opts.subfolder) destAbs = libPath(relOf(path.join(destAbs, safeName(opts.subfolder) || 'clips')));
   const mode = opts.mode || 'auto';
   const title = url.hostname.replace(/^www\./, '') + url.pathname.slice(0, 60);
-  return createJob('download', title, job => runDownload(job, url, destAbs, mode, opts.quality || 'best'),
-    { url: url.href, dest: relOf(destAbs), kind: 'download' });
+  return createJob('download', title, job => runDownload(job, url, destAbs, mode, opts.quality || 'best', sections),
+    { url: url.href, dest: relOf(destAbs), kind: 'download', opts: { quality: opts.quality, mode, ...(sections ? { sections } : {}) } });
 }
 
-async function runDownload(job, url, destAbs, mode, quality) {
+// Time ranges to cut out of a video, as [{ start, end }] in seconds. Files are named by their
+// start time to the second, so two clips can't start in the same second.
+const MAX_SECTIONS = 100;
+function parseSections(list) {
+  if (!Array.isArray(list) || !list.length) throw bad('no clips to download');
+  if (list.length > MAX_SECTIONS) throw bad(`at most ${MAX_SECTIONS} clips at once`);
+  const out = list.map(s => ({ start: Number(s && s.start), end: Number(s && s.end) }));
+  for (const s of out) {
+    if (!Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < 0 || s.end <= s.start) throw bad('invalid clip range');
+  }
+  out.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < out.length; i++) {
+    if (Math.floor(out[i].start) === Math.floor(out[i - 1].start)) throw bad(`two clips start at ${fmtTime(out[i].start)}`);
+  }
+  return out;
+}
+
+// Title, length and chapters of one video, for the Clips dialog. Nothing is downloaded.
+async function videoInfo(rawUrl) {
+  const url = parseUrl(rawUrl);
+  const args = ['--no-playlist', '--skip-download', '--no-warnings', '--print', '%(.{id,title,duration,chapters,is_live})j'];
+  if (cfg.cookiesFromBrowser) args.push('--cookies-from-browser', cfg.cookiesFromBrowser);
+  args.push('--', url.href);
+  const r = await run(cfg.bin.ytdlp, args, { timeout: 90000 });
+  if (!r.ok) {
+    const msg = (r.stderr || '').split('\n').filter(l => /ERROR/.test(l)).pop() || (r.stderr || '').trim().split('\n').pop();
+    throw bad((msg || 'yt-dlp could not read this link').replace(/^ERROR:\s*/, '').slice(0, 300));
+  }
+  let info;
+  try { info = JSON.parse(r.stdout.trim().split('\n').pop()); } catch { throw bad('yt-dlp returned no video info'); }
+  if (info.is_live) throw bad('this is a live stream; wait until it has ended');
+  if (!(info.duration > 0)) throw bad('this link has no video with a known length');
+  const chapters = (info.chapters || [])
+    .map(c => ({ start: Number(c.start_time), end: Number(c.end_time), title: String(c.title || '') }))
+    .filter(c => Number.isFinite(c.start) && c.end > c.start);
+  return { url: url.href, id: info.id, title: info.title || '', duration: info.duration, chapters };
+}
+
+async function runDownload(job, url, destAbs, mode, quality, sections) {
   await fsp.mkdir(destAbs, { recursive: true });
+  if (sections) return ytdlp(job, url, destAbs, quality, sections);
   if (mode === 'direct' || (mode === 'auto' && DIRECT_RE.test(url.pathname) && !isPinterest(url))) return directDownload(job, url, destAbs);
   const pin = isPinterest(url);
   const isPinItem = pin && /\/pin\//.test(url.pathname);
@@ -474,20 +515,30 @@ const YT_QUALITY = {
   audio: ['-f', 'ba/b', '-x', '--audio-format', 'wav'],
 };
 
-async function ytdlp(job, url, destAbs, quality) {
+async function ytdlp(job, url, destAbs, quality, sections) {
   const args = [
     '--newline', '--progress', '--no-playlist', '--no-mtime',
     '-P', destAbs, '-P', `temp:${TMP_DIR}`,
-    '-o', '%(title).80B [%(id)s].%(ext)s',
+    '-o', sections ? '%(title).80B [%(id)s] %(section_start>%H-%M-%S)s.%(ext)s' : '%(title).80B [%(id)s].%(ext)s',
     ...(YT_QUALITY[quality] || YT_QUALITY.best),
     '--progress-template', 'download:PROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s',
     '--print', 'before_dl:TITLE %(title)s',
     '--print', 'after_move:FILE %(filepath)s',
   ];
+  // Only the clip ranges are fetched. Cutting at exact frames re-encodes each clip (to H.264 for mp4).
+  for (const s of sections || []) args.push('--download-sections', `*${s.start.toFixed(3)}-${s.end.toFixed(3)}`);
+  if (sections) args.push('--force-keyframes-at-cuts');
   if (cfg.cookiesFromBrowser) args.push('--cookies-from-browser', cfg.cookiesFromBrowser);
   args.push('--', url.href);
-  let part = 0, lastDone = 0;
+  let part = 0, lastDone = 0, clip = 0;
   await spawnTracked(job, cfg.bin.ytdlp, args, line => {
+    if (sections) {
+      // Each clip is a separate ffmpeg run that reports no progress (--print keeps yt-dlp quiet),
+      // but TITLE is printed before each clip and FILE after it, so count those.
+      if (line.startsWith('TITLE ')) { clip++; job.progress = (clip - 1) / sections.length; job.detail = `clip ${clip}/${sections.length}`; }
+      else if (line.startsWith('FILE ')) job.progress = clip / sections.length;
+      else if (line.startsWith('PROG ')) return false;
+    }
     if (line.startsWith('PROG ')) {
       const [done, total, est, speed, eta] = line.slice(5).split(' ').map(Number);
       const tot = total || est;
@@ -498,7 +549,7 @@ async function ytdlp(job, url, destAbs, quality) {
       emitJob(job);
       return false;
     }
-    if (line.startsWith('TITLE ')) { job.title = line.slice(6); emitJob(job); return; }
+    if (line.startsWith('TITLE ')) { job.title = line.slice(6) + (sections ? ` · ${sections.length} clip${sections.length > 1 ? 's' : ''}` : ''); emitJob(job); return; }
     if (line.startsWith('FILE ')) { job.outputs.push(line.slice(5)); emitJob(job); }
   });
 }
@@ -990,9 +1041,11 @@ const routes = {
   'GET /api/inbox': async () => listInbox(),
   'GET /api/job-log': async (q) => { const j = jobs.get(+q.get('id')); if (!j) throw new HttpError(404, 'no job'); return { log: j.log }; },
 
+  'POST /api/video-info': async (_q, b) => videoInfo(b.url),
   'POST /api/download': async (_q, b) => {
     const urls = (Array.isArray(b.urls) ? b.urls : [b.url]).map(String).map(s => s.trim()).filter(Boolean);
     if (!urls.length) throw bad('no URL');
+    if (b.sections != null && urls.length !== 1) throw bad('clips need exactly one link');
     const dest = b.dest || '';
     if (dest !== cfg.lastFolder) { cfg.lastFolder = dest; saveConfig(); }
     return { jobs: urls.map(u => queueDownload(u, dest, b).id) };
@@ -1056,7 +1109,7 @@ const routes = {
   'POST /api/retry': async (_q, b) => {
     const j = jobs.get(+b.id);
     if (!j) throw new HttpError(404, 'no job');
-    const nj = j.lane === 'download' ? queueDownload(j.url, j.dest) : queueConvert(j.src, j.preset, j.opts || {});
+    const nj = j.lane === 'download' ? queueDownload(j.url, j.dest, j.opts || {}) : queueConvert(j.src, j.preset, j.opts || {});
     jobs.delete(j.id); broadcast({ type: 'jobgone', id: j.id });
     return { id: nj.id };
   },

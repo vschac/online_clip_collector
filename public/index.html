@@ -25,6 +25,7 @@
       <option value="direct">Direct file</option>
     </select>
     <span class="into">into <b id="destLabel">/</b></span>
+    <button type="button" id="clipsBtn" title="Download only some short clips from a long video (⌥Enter in the link box)">Clips…</button>
     <button type="submit" class="primary">Get</button>
   </form>
   <div id="caps"></div>
@@ -114,6 +115,40 @@
   </form>
 </dialog>
 
+<dialog id="clipsDlg">
+  <form method="dialog" autocomplete="off">
+    <h2>Clips <span id="clipsTitle" class="muted"></span><button type="button" class="link" data-gloss="clips">How does this work?</button></h2>
+    <p id="clipsLoading" class="note">Reading the video…</p>
+    <div id="clipsBody" hidden>
+      <div class="gen">
+        <label>Make <input name="count" class="num sm" type="number" min="1" max="100" step="1"> clips</label>
+        <label>of <input name="len" class="num" type="number" min="0.5" step="0.5"> s</label>
+        <label>spread <select name="spread">
+          <option value="even">evenly</option>
+          <option value="random">at random</option>
+          <option value="chapters">one per chapter</option>
+        </select></label>
+        <span class="skip" title="Leave out the start and end of the video, where intros and outros usually are"><label>skip first <input name="skipStart" class="num sm" type="number" min="0" max="45" step="1"></label> <label>and last <input name="skipEnd" class="num sm" type="number" min="0" max="45" step="1"> %</label></span>
+        <button type="button" id="clipsReroll" title="Pick new random spots">Re-roll</button>
+      </div>
+      <div id="clipsTimeline" title="Where each clip sits in the video. Click one to edit it."></div>
+      <div id="clipsList"></div>
+      <div class="crow-foot"><button type="button" id="clipsAdd" class="link">＋ Add clip</button><span id="clipsSum"></span></div>
+      <div class="opts">
+        <label class="check"><input type="checkbox" name="ownFolder"> Into its own folder</label>
+        <input name="folder" type="text" spellcheck="false" placeholder="folder name">
+        <span class="muted">Quality: <b id="clipsQuality"></b> (from the top bar)</span>
+      </div>
+      <p class="note">Only these parts are downloaded, not the whole video. Each clip is cut on the exact frame, so it is re-encoded to H.264. Times are <code>h:mm:ss</code>, <code>m:ss</code> or seconds; changing the settings above replaces the list.</p>
+    </div>
+    <p class="err" id="clipsErr" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Cancel</button>
+      <button id="clipsGo" value="go" class="primary" disabled>Download</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="promptDlg">
   <form method="dialog">
     <h2 id="promptTitle"></h2>
@@ -199,6 +234,7 @@
     <h3>Keyboard</h3>
     <table class="keys">
       <tr><td><kbd>⌘V</kbd></td><td>Queue a pasted link into the current folder (or paste an image)</td></tr>
+      <tr><td><kbd>⌥Enter</kbd></td><td>In the link box: pick clips from the video instead of downloading all of it</td></tr>
       <tr><td><kbd>1</kbd>–<kbd>9</kbd></td><td>Move selection to the folder with that key, or open that folder if nothing is selected</td></tr>
       <tr><td><kbd>Space</kbd></td><td>Preview</td></tr>
       <tr><td><kbd>I</kbd> / <kbd>O</kbd></td><td>In preview: set the trim in / out point at the current frame</td></tr>
