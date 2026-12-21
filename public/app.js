@@ -898,12 +898,21 @@ $('#fileAll').onclick = () => moveTo(S.inbox.map(f => f.ref), S.cur).catch(fail)
 
 // ───────────── download bar ─────────────
 const URL_RE = /https?:\/\/[^\s"'<>]+/g;
-async function queueUrls(urls) {
+async function queueUrls(urls, quality = $('#quality').value) {
   if (!urls.length) return;
-  const quality = $('#quality').value, mode = $('#mode').value;
+  const mode = $('#mode').value;
   await api('/api/download', { urls, dest: S.cur, quality, mode });
-  toast(`Queued ${urls.length} link${urls.length > 1 ? 's' : ''} → ${folderLabel(S.cur)}`, 'ok');
+  toast(`Queued ${urls.length} link${urls.length > 1 ? 's' : ''}${quality === 'mp3' ? ' as MP3' : ''} → ${folderLabel(S.cur)}`, 'ok');
 }
+// The MP3 button (or Shift+Enter in the link box): audio only, as MP3, whatever the quality menu says.
+function grabMp3() {
+  const raw = $('#url').value;
+  const urls = raw.match(URL_RE) || (raw.trim() ? [raw.trim()] : []);
+  if (!urls.length) return toast('Paste a link into the box first');
+  queueUrls(urls, 'mp3').then(() => { $('#url').value = ''; }).catch(fail);
+}
+$('#mp3Btn').onclick = grabMp3;
+$('#url').addEventListener('keydown', e => { if (e.key === 'Enter' && e.shiftKey && !e.altKey) { e.preventDefault(); grabMp3(); } });
 $('#grab').addEventListener('submit', e => {
   e.preventDefault();
   const raw = $('#url').value;

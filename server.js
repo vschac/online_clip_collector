@@ -490,7 +490,8 @@ async function videoInfo(rawUrl) {
 
 async function runDownload(job, url, destAbs, mode, quality, sections) {
   await fsp.mkdir(destAbs, { recursive: true });
-  if (sections) return ytdlp(job, url, destAbs, quality, sections);
+  // Clips and MP3s always go through yt-dlp (it also handles direct file links), never gallery-dl.
+  if (sections || quality === 'mp3') return ytdlp(job, url, destAbs, quality, sections);
   if (mode === 'direct' || (mode === 'auto' && DIRECT_RE.test(url.pathname) && !isPinterest(url))) return directDownload(job, url, destAbs);
   const pin = isPinterest(url);
   const isPinItem = pin && /\/pin\//.test(url.pathname);
@@ -513,6 +514,8 @@ const YT_QUALITY = {
   td1080: ['-f', 'bv*+ba/b', '-S', 'res:1080,vcodec:h264,acodec:m4a', '--merge-output-format', 'mp4'],
   noaudio: ['-f', 'bv*/b'],
   audio: ['-f', 'ba/b', '-x', '--audio-format', 'wav'],
+  // Best VBR MP3 (about 220–260 kbps), with title and artist written into its tags.
+  mp3: ['-f', 'ba/b', '-x', '--audio-format', 'mp3', '--audio-quality', '0', '--embed-metadata'],
 };
 
 async function ytdlp(job, url, destAbs, quality, sections) {
